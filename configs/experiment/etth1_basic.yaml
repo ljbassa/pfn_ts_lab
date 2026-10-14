@@ -1,0 +1,31 @@
+includes:
+  - ../data/etth1.yaml
+  - ../module/basic.yaml
+  - ../backbone/limix16m.yaml
+  - ../policy/frozen.yaml
+run:
+  variant: B2
+  seed: 0
+  device: cuda:0
+  output_dir: runs/etth1_B2_seed0
+  deterministic: false
+training:
+  epochs: 30
+  steps_per_epoch: 256
+  batch_size: 1
+  lr: 0.0001
+  weight_decay: 0.0001
+  clip_grad_norm: 1.0
+  patience: 5
+  min_delta: 0.0
+  num_workers: 0
+  overfit_episodes: 0
+  log_every: 16
+  metric: mse
+  require_preflight: true
+  allow_debug_backbone: false
+evaluation:
+  stride: 24
+  batch_size: 1
+  save_predictions: true
+  allow_test: false

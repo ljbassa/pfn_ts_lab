@@ -1,0 +1,1377 @@
+{
+  "identity": {
+    "adapter": "LimiXBackbone",
+    "debug_only": false,
+    "code_revision": "9d78c1b420b29a75d9e0149b08399927c1be2457",
+    "checkpoint_sha256": "ee6d6ae865821ca790a40a0199d09a662f4509da5e4c26535809432e599e7a52",
+    "source_sha256": "6dcd9f38879105f1d2befae2bd1561f747c7111d34a752b95749e0061fd8f53e",
+    "execution": "FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval",
+    "feature_seed": 12345
+  },
+  "parameters": {
+    "core.encoder_x.0.mask_embedding": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.0.weight": {
+      "shape": [
+        96,
+        1
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.0.bias": {
+      "shape": [
+        96
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.1.weight": {
+      "shape": [
+        96
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.1.bias": {
+      "shape": [
+        96
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.3.weight": {
+      "shape": [
+        192,
+        96
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.3.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.4.weight": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.numeric_mlp.4.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.0.weight": {
+      "shape": [
+        192,
+        384
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.0.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.1.weight": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.1.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.3.weight": {
+      "shape": [
+        192,
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.3.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.4.weight": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.encoder_x.0.fusion_network.4.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.cls_y_encoder.2.y_embedding.weight": {
+      "shape": [
+        10,
+        192
+      ],
+      "trainable": false
+    },
+    "core.cls_y_encoder.2.y_mask.weight": {
+      "shape": [
+        1,
+        192
+      ],
+      "trainable": false
+    },
+    "core.reg_y_encoder.1.layer.weight": {
+      "shape": [
+        192,
+        2
+      ],
+      "trainable": false
+    },
+    "core.reg_y_encoder.1.layer.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.0.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.1.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.2.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.3.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.4.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.5.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.6.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.7.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.8.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.9.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.10.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.feature_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.feature_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.feature_attentions.1.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.feature_attentions.1.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.sequence_attentions.0.out_proj_weight": {
+      "shape": [
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.sequence_attentions.0.qkv_proj_weight": {
+      "shape": [
+        3,
+        6,
+        32,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.mlp.0.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.mlp.0.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.mlp.1.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.mlp.1.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.mlp.2.mlp.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.transformer_encoder.layers.11.mlp.2.mlp.2.weight": {
+      "shape": [
+        192,
+        768
+      ],
+      "trainable": false
+    },
+    "core.cls_y_decoder.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.cls_y_decoder.0.bias": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.cls_y_decoder.2.weight": {
+      "shape": [
+        10,
+        768
+      ],
+      "trainable": false
+    },
+    "core.cls_y_decoder.2.bias": {
+      "shape": [
+        10
+      ],
+      "trainable": false
+    },
+    "core.reg_y_decoder.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.reg_y_decoder.0.bias": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.reg_y_decoder.1.weight": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.reg_y_decoder.1.bias": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.reg_y_decoder.3.weight": {
+      "shape": [
+        1,
+        768
+      ],
+      "trainable": false
+    },
+    "core.reg_y_decoder.3.bias": {
+      "shape": [
+        1
+      ],
+      "trainable": false
+    },
+    "core.feature_decoder.0.weight": {
+      "shape": [
+        768,
+        192
+      ],
+      "trainable": false
+    },
+    "core.feature_decoder.0.bias": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.feature_decoder.1.weight": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.feature_decoder.1.bias": {
+      "shape": [
+        768
+      ],
+      "trainable": false
+    },
+    "core.feature_decoder.3.weight": {
+      "shape": [
+        2,
+        768
+      ],
+      "trainable": false
+    },
+    "core.feature_decoder.3.bias": {
+      "shape": [
+        2
+      ],
+      "trainable": false
+    },
+    "core.feature_positional_embedding.weight": {
+      "shape": [
+        192,
+        48
+      ],
+      "trainable": false
+    },
+    "core.feature_positional_embedding.bias": {
+      "shape": [
+        192
+      ],
+      "trainable": false
+    }
+  }
+}

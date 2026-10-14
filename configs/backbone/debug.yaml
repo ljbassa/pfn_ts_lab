@@ -1,0 +1,9 @@
+backbone:
+  name: debug_ridge
+  manifest: null
+  task_chunk_size: 7
+  checkpoint_tasks: false
+  feature_seed: 12345
+  factory: null
+  factory_kwargs: {}
+  feature_normalization: context

@@ -1,0 +1,18 @@
+{
+  "python": "3.12.15",
+  "torch": "2.9.1+cu126",
+  "cuda_runtime": "12.6",
+  "cuda_available": true,
+  "gpus": [
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000",
+    "NVIDIA RTX A6000"
+  ],
+  "source_sha256": "049edeb5f833f675d0a0e859212907835e5e442b02e10f38d6a1e0b346c77b61",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35"
+}

@@ -1,0 +1,100 @@
+{
+  "mse": 0.37938599028254955,
+  "mae": 0.4433600619095479,
+  "raw_mse": 15.75333119977845,
+  "raw_mae": 2.871796247682401,
+  "n_origins": 1,
+  "horizon": 96,
+  "n_variables": 7,
+  "dataset": "ETTh2",
+  "station": "station2",
+  "step_hours": 1.0,
+  "split": "test",
+  "stride": 10000,
+  "lookback": 96,
+  "lookback_hours": 96.0,
+  "horizon_hours": 96.0,
+  "metric_scale": "target dataset official TRAIN-split std, ddof=0; scoring only",
+  "metric_std_used_by_forecaster": false,
+  "rolling_origin": true,
+  "future_truth_used_during_forecast": false,
+  "validation_origin_cap": 0,
+  "first_query_hour_counts": {
+    "0": 1,
+    "1": 0,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0
+  },
+  "source_metric_comparison": "within-dataset; do not pool raw units across datasets",
+  "target_data_manifest": {
+    "file_sha256": "a3dc2c597b9218c7ce1cd55eb77b283fd459a1d09d753063f944967dd6b9218b",
+    "columns": [
+      "HUFL",
+      "HULL",
+      "MUFL",
+      "MULL",
+      "LUFL",
+      "LULL",
+      "OT"
+    ],
+    "interval_convention": "zero-based half-open; origin=first query",
+    "splits": {
+      "train": [
+        0,
+        8640
+      ],
+      "val": [
+        8640,
+        11520
+      ],
+      "test": [
+        11520,
+        14400
+      ]
+    },
+    "train_metric_mean": [
+      41.536834716796875,
+      12.273452758789062,
+      46.609771728515625,
+      10.526153564453125,
+      1.1869920492172241,
+      -2.373217821121216,
+      26.87202262878418
+    ],
+    "train_metric_std": [
+      10.448841094970703,
+      4.5871124267578125,
+      16.858190536499023,
+      3.0186054706573486,
+      4.6410112380981445,
+      8.46091079711914,
+      11.584718704223633
+    ],
+    "test_targets_used_for_optimization": false
+  },
+  "variant": "persistence",
+  "source_datasets": [],
+  "phase": "naive",
+  "seed": 0,
+  "debug_only": false
+}

@@ -1,0 +1,76 @@
+"""Basic memory -> time-query cross-attention -> shared linear readout.
+No learned readout slots, no output-side mixing, no imputation head.
+"""
+from dataclasses import dataclass
+import math
+import torch
+from torch import Tensor, nn
+from .time import TimeFeatures
+
+
+@dataclass
+class FeatureTable:
+    x_context: Tensor
+    x_query: Tensor
+
+
+class TimeQueryAttention(nn.Module):
+    def __init__(self,time_dim: int,d_model: int,n_heads: int):
+        super().__init__()
+        self.n_heads=n_heads
+        self.q=nn.Linear(time_dim,d_model)
+        self.k=nn.Linear(d_model,d_model)
+        self.v=nn.Linear(d_model,d_model)
+        self.out=nn.Linear(d_model,d_model)
+
+    def forward(self,psi,memory):
+        # psi [B,T,P], memory [B,C,L,D]; same time query for every variable.
+        B,C,L,D=memory.shape
+        T=psi.shape[1]; A=self.n_heads; d=D//A
+        q=self.q(psi).view(B,T,A,d).permute(0,2,1,3)[:,None].expand(B,C,A,T,d)
+        k=self.k(memory).view(B,C,L,A,d).permute(0,1,3,2,4)
+        v=self.v(memory).view(B,C,L,A,d).permute(0,1,3,2,4)
+        # Explicit softmax is the simplest debuggable implementation.
+        weights=torch.softmax((q @ k.transpose(-1,-2))/math.sqrt(d),dim=-1)
+        h=(weights @ v).permute(0,3,1,2,4).contiguous().view(B,T,C,D)
+        return self.out(h)
+
+
+class TemporalFeatureGenerator(nn.Module):
+    def __init__(self,cfg: dict):
+        super().__init__()
+        D=cfg['d_model']; A=cfg['n_heads']
+        self.time=TimeFeatures(cfg['periods_hours'],cfg['time_scale_hours'])
+        self.value_embedding=nn.Linear(1,D)
+        self.time_embedding=nn.Linear(self.time.out_dim,D)
+        layer=nn.TransformerEncoderLayer(D,A,dim_feedforward=4*D,
+            dropout=cfg['dropout'],activation='gelu',batch_first=True,norm_first=True)
+        self.temporal=nn.TransformerEncoder(layer,cfg['n_layers'],enable_nested_tensor=False)
+        self.cross_attention=TimeQueryAttention(self.time.out_dim,D,A)
+        # Shared across C; NOT shared with a PFN encoder/decoder.
+        # No bias: a time-constant bias is removed by contextual feature normalization anyway.
+        self.projection=nn.Linear(D,cfg['features_per_variable'],bias=False)
+
+    def forward(self,z_context,t_context,t_query) -> FeatureTable:
+        B,L,C=z_context.shape
+        origin=t_context[:,-1:]
+        times=torch.cat([t_context,t_query],dim=1)
+        psi=self.time(times,origin)
+        e=self.value_embedding(z_context.unsqueeze(-1))+self.time_embedding(psi[:,:L])[:,:,None,:]
+        D=e.shape[-1]
+        # Variable-specific memories, with shared encoder parameters.
+        memory=self.temporal(e.permute(0,2,1,3).reshape(B*C,L,D)).reshape(B,C,L,D)
+        h=self.cross_attention(psi,memory)
+        feature_blocks=self.projection(h) # [B,L+H,C,p]
+        x=torch.cat([psi,feature_blocks.flatten(2)],dim=-1)
+        return FeatureTable(x[:,:L],x[:,L:])
+
+
+class TimeOnlyFeatureGenerator(nn.Module):
+    def __init__(self,cfg):
+        super().__init__()
+        self.time=TimeFeatures(cfg['periods_hours'],cfg['time_scale_hours'])
+
+    def forward(self,z_context,t_context,t_query):
+        origin=t_context[:,-1:]
+        return FeatureTable(self.time(t_context,origin),self.time(t_query,origin))

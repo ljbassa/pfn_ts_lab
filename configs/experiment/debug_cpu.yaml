@@ -1,0 +1,15 @@
+includes:
+  - etth1_basic.yaml
+  - ../backbone/debug.yaml
+run:
+  device: cpu
+  output_dir: runs/debug_cpu
+training:
+  epochs: 2
+  steps_per_epoch: 4
+  patience: 2
+  allow_debug_backbone: true
+module:
+  d_model: 16
+  n_heads: 2
+  features_per_variable: 2

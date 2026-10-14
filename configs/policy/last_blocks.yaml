@@ -1,0 +1,4 @@
+policy:
+  mode: last_blocks
+  last_n_blocks: 1
+  pfn_lr: 0.00001

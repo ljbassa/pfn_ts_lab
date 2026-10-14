@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pfn-ts-lab"
+version = "0.1.0"
+description = "Leakage-audited temporal features in front of a supervised PFN"
+requires-python = ">=3.12"
+dependencies = ["torch>=2.9,<2.11", "numpy>=2,<3", "pandas>=2.2,<3", "PyYAML>=6,<7", "tqdm>=4.66,<5"]
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "matplotlib>=3.9,<4"]
+limix = ["einops>=0.8,<0.9", "nvtx>=0.2,<0.3", "scipy>=1.14,<2", "scikit-learn>=1.6,<1.8", "huggingface-hub>=0.34,<1", "packaging>=24", "typing_extensions>=4.12"]
+[project.scripts]
+pfn-ts = "pfn_ts.cli:main"
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

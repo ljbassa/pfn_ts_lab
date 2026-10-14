@@ -1,0 +1,13 @@
+{
+  "identity": {
+    "adapter": "LimiXBackbone",
+    "debug_only": false,
+    "code_revision": "9d78c1b420b29a75d9e0149b08399927c1be2457",
+    "checkpoint_sha256": "ee6d6ae865821ca790a40a0199d09a662f4509da5e4c26535809432e599e7a52",
+    "source_sha256": "6dcd9f38879105f1d2befae2bd1561f747c7111d34a752b95749e0061fd8f53e",
+    "execution": "FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval",
+    "feature_seed": 12345
+  },
+  "n_parameters": 16526413,
+  "n_trainable": 0
+}

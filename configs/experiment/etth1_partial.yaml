@@ -1,0 +1,5 @@
+includes:
+  - etth1_basic.yaml
+  - ../policy/last_blocks.yaml
+run:
+  output_dir: runs/etth1_partial_seed0

@@ -1,0 +1,9 @@
+backbone:
+  name: limix
+  manifest: assets/checkpoints/limix16m/manifest.json
+  task_chunk_size: 1
+  checkpoint_tasks: true
+  feature_seed: 12345
+  factory: null
+  factory_kwargs: {}
+  feature_normalization: native

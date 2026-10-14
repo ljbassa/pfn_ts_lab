@@ -1,0 +1,12 @@
+name: pfn-ts
+channels: [conda-forge]
+variables:
+  PYTHONNOUSERSITE: "1"
+dependencies:
+  - python=3.12
+  - pip
+  - git
+  - pip:
+      - setuptools>=68
+# Activate, then run bash scripts/install.sh cu126.
+# Do not install an unrelated preexisting research environment into this one.

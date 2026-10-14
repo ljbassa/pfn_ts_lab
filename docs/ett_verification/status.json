@@ -1,0 +1,13 @@
+{
+  "tests_passed": 37,
+  "extension_tests": 12,
+  "original_tests": 25,
+  "cuda_available": false,
+  "torch": "2.10.0+cpu",
+  "python": "3.13.5",
+  "original_files_modified": [],
+  "actual_ett_download_test": "failed: network DNS unavailable",
+  "actual_limix_gpu_run": false,
+  "legacy_checkpoint_compatibility_test": "format-1 debug-ridge fixture, not user real LimiX weights",
+  "scope": "CPU unit/integration tests only; new-format resume matched uninterrupted training"
+}

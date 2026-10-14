@@ -1,0 +1,150 @@
+{
+  "status": "passed",
+  "uses_split": "train",
+  "backbone": {
+    "adapter": "LimiXBackbone",
+    "debug_only": false,
+    "code_revision": "9d78c1b420b29a75d9e0149b08399927c1be2457",
+    "checkpoint_sha256": "ee6d6ae865821ca790a40a0199d09a662f4509da5e4c26535809432e599e7a52",
+    "source_sha256": "6dcd9f38879105f1d2befae2bd1561f747c7111d34a752b95749e0061fd8f53e",
+    "execution": "FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval",
+    "feature_seed": 12345
+  },
+  "gradients": {
+    "value_embedding.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.9518815279006958
+    },
+    "value_embedding.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.13205984234809875
+    },
+    "time_embedding.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.2046259641647339
+    },
+    "time_embedding.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.13205984234809875
+    },
+    "temporal.layers.0.self_attn.in_proj_weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.9311050176620483
+    },
+    "temporal.layers.0.self_attn.in_proj_bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.07087235897779465
+    },
+    "temporal.layers.0.self_attn.out_proj.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.0301545858383179
+    },
+    "temporal.layers.0.self_attn.out_proj.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.1183389201760292
+    },
+    "temporal.layers.0.linear1.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 2.794471025466919
+    },
+    "temporal.layers.0.linear1.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.1905686855316162
+    },
+    "temporal.layers.0.linear2.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 4.985381126403809
+    },
+    "temporal.layers.0.linear2.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 1.2243222045071889e-06
+    },
+    "temporal.layers.0.norm1.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.08167757093906403
+    },
+    "temporal.layers.0.norm1.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.0482424721121788
+    },
+    "temporal.layers.0.norm2.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.1687166690826416
+    },
+    "temporal.layers.0.norm2.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.12731915712356567
+    },
+    "cross_attention.q.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 3.618459701538086
+    },
+    "cross_attention.q.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.05013953149318695
+    },
+    "cross_attention.k.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 11.41815185546875
+    },
+    "cross_attention.k.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 1.0409228679009175e-07
+    },
+    "cross_attention.v.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 10.391830444335938
+    },
+    "cross_attention.v.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 1.8833286503650015e-06
+    },
+    "cross_attention.out.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 9.636455535888672
+    },
+    "cross_attention.out.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 3.443458126639598e-06
+    },
+    "projection.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 8.832440376281738
+    }
+  },
+  "input_grad_norm": {
+    "context": 0.8211550116539001,
+    "query": 0.5583202838897705
+  },
+  "feature_query_prefix_max_error": 0.0,
+  "forecast_query_prefix_max_error": 2.384185791015625e-06,
+  "train_loss": 0.3324131667613983,
+  "backbone_unchanged": true,
+  "future_label_in_forward_signature": false,
+  "note": "Prefix forecast equality depends on native preprocessing; a nonzero value is logged, not hidden."
+}

@@ -1,0 +1,20 @@
+{
+  "checkpoint": "runs/etth1_B2_seed0/best.pt",
+  "source_datasets": [
+    "ETTh1"
+  ],
+  "targets": [
+    "ETTh2"
+  ],
+  "split": "test",
+  "stride": 10000,
+  "lookback": 96,
+  "horizon": 96,
+  "variants": [
+    "B0",
+    "B1",
+    "B2"
+  ],
+  "model_state_unchanged": true,
+  "target_train_statistics_used_for_metrics_only": true
+}

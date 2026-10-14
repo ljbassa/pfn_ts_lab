@@ -1,0 +1,10 @@
+data:
+  csv_path: assets/data/ETTh1.csv
+  columns: [HUFL, HULL, MUFL, MULL, LUFL, LULL, OT]
+  train_end: 8640
+  val_end: 11520
+  test_end: 14400
+  lookback: 96
+  horizon: 96
+  require_hourly: true
+  allow_context_before_split: true

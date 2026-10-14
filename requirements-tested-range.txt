@@ -1,0 +1,16 @@
+# Torch is installed separately; see scripts/install.sh.
+# These are version ranges, NOT a fully resolved lockfile.
+# scripts/install.sh writes artifacts/pip-freeze.txt for the actual environment.
+numpy>=2.0,<2.4
+pandas==2.2.3
+PyYAML>=6.0.2,<7
+tqdm>=4.67,<5
+einops==0.8.1
+nvtx>=0.2.12,<0.3
+scikit-learn>=1.6,<1.8
+scipy>=1.14,<2
+huggingface-hub>=0.34,<1
+packaging>=24
+typing_extensions>=4.12
+pytest>=8,<10
+matplotlib>=3.9,<4

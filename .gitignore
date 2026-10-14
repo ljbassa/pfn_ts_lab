@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+assets/data/*
+assets/checkpoints/*
+vendor/*
+runs/
+!**/.gitkeep
+.DS_Store

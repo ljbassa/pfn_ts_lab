@@ -1,0 +1,74 @@
+{
+  "file_sha256": "f18de3ad269cef59bb07b5438d79bb3042d3be49bdeecf01c1cd6d29695ee066",
+  "columns": [
+    "HUFL",
+    "HULL",
+    "MUFL",
+    "MULL",
+    "LUFL",
+    "LULL",
+    "OT"
+  ],
+  "interval_convention": "zero-based half-open; origin=first query",
+  "splits": {
+    "train": [
+      0,
+      8640
+    ],
+    "val": [
+      8640,
+      11520
+    ],
+    "test": [
+      11520,
+      14400
+    ]
+  },
+  "train_metric_mean": [
+    7.937742233276367,
+    2.021038770675659,
+    5.079770565032959,
+    0.7461858987808228,
+    2.7817623615264893,
+    0.7884531021118164,
+    17.12826156616211
+  ],
+  "train_metric_std": [
+    5.81274938583374,
+    2.090104579925537,
+    5.51879358291626,
+    1.9263793230056763,
+    1.0235226154327393,
+    0.6302366256713867,
+    9.176490783691406
+  ],
+  "test_targets_used_for_optimization": false,
+  "episodes": {
+    "train": {
+      "count_stride1": 8449,
+      "first_origin": 96,
+      "last_origin": 8544,
+      "target_min": 96,
+      "target_max_inclusive": 8639
+    },
+    "val": {
+      "count_stride1": 2785,
+      "first_origin": 8640,
+      "last_origin": 11424,
+      "target_min": 8640,
+      "target_max_inclusive": 11519
+    },
+    "test": {
+      "count_stride1": 2785,
+      "first_origin": 11520,
+      "last_origin": 14304,
+      "target_min": 11520,
+      "target_max_inclusive": 14399
+    }
+  },
+  "target_intersections": {
+    "train__val": 0,
+    "train__test": 0,
+    "val__test": 0
+  }
+}

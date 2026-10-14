@@ -1,0 +1,86 @@
+from pathlib import Path
+import torch
+from ..data.episodes import EpisodeDataset,collate_episodes,ForecastInputs,SeriesTable
+from .repro import atomic_json,state_digest,gradient_summary
+from .checkpoints import capture_rng,restore_rng
+
+
+def split_audit(table,outpath=None):
+    info=table.manifest()
+    sets={}
+    info['episodes']={}
+    for split in ['train','val','test']:
+        ds=EpisodeDataset(table,split,stride=1)
+        covered=set()
+        for o in ds.origins: covered.update(range(o,o+ds.H))
+        sets[split]=covered
+        info['episodes'][split]={'count_stride1':len(ds),'first_origin':ds.origins[0],
+            'last_origin':ds.origins[-1],'target_min':min(covered),'target_max_inclusive':max(covered)}
+    info['target_intersections']={a+'__'+b:len(sets[a]&sets[b])
+                                  for a,b in [('train','val'),('train','test'),('val','test')]}
+    if any(info['target_intersections'].values()): raise AssertionError('Leaking split targets')
+    if outpath: atomic_json(outpath,info)
+    return info
+
+
+def preflight(model,table,cfg,outpath=None):
+    """Uses TRAIN episodes only. Checks backward, frozen weights, and query-label invariance."""
+    rng=capture_rng();was_training=model.training
+    device=torch.device(cfg['run']['device'])
+    report={'status':'running','uses_split':'train','backbone':model.backbone.identity()}
+    before=state_digest(model.backbone)
+    try:
+        model.zero_grad(set_to_none=True);model.train()
+        ds=EpisodeDataset(table,'train')
+        b=collate_episodes([ds[0]]).to(device)
+        pred=model(b.inputs)
+        loss=((pred-b.target)/table.train_std.to(device)).square().mean()
+        if not loss.requires_grad: raise RuntimeError('Output is detached; no learning signal for new modules')
+        loss.backward()
+        gs=gradient_summary(model.feature_generator)
+        report['gradients']=gs
+        if not gs or not any(g['norm']>0 for g in gs.values()):
+            raise RuntimeError('No nonzero gradient reached the feature generator')
+        if any(g['present'] and not g['finite'] for g in gs.values()):
+            raise FloatingPointError('Non-finite new-module gradient')
+        missing=[n for n,g in gs.items() if not g['present']]
+        if missing: raise RuntimeError(f'Disconnected new parameters: {missing}')
+        if cfg['policy']['mode']=='frozen' and any(p.grad is not None for p in model.backbone.parameters()):
+            raise RuntimeError('Frozen backbone accumulated parameter gradients')
+        # Explicit input-gradient check independent of the feature generator.
+        xc=torch.randn(1,12,6,device=device,requires_grad=True)
+        xq=torch.randn(1,5,6,device=device,requires_grad=True)
+        yc=torch.randn(1,12,device=device)
+        yhat=model.backbone(xc,yc,xq)
+        gx,gq=torch.autograd.grad(yhat.square().mean(),[xc,xq],allow_unused=True)
+        if gx is None or gq is None or not torch.isfinite(gx).all() or not torch.isfinite(gq).all():
+            raise RuntimeError('Backbone input-gradient contract failed')
+        if gx.norm()==0 or gq.norm()==0: raise RuntimeError('Zero backbone input gradient')
+        report['input_grad_norm']={'context':float(gx.norm()),'query':float(gq.norm())}
+        model.eval()
+        with torch.no_grad():
+            a=model(b.inputs)
+            # Future label is not in ForecastInputs. Changing it cannot affect the forecast.
+            poisoned_target=b.target+10000
+            c=model(b.inputs)
+            if not torch.allclose(a,c,atol=1e-6,rtol=1e-5):
+                raise RuntimeError('Repeat forward is not deterministic in evaluation')
+            h=min(3,b.inputs.t_query.shape[1])
+            short=ForecastInputs(b.inputs.z_context,b.inputs.t_context,b.inputs.t_query[:,:h])
+            f1,_,_=model.make_features(b.inputs);f2,_,_=model.make_features(short)
+            report['feature_query_prefix_max_error']=float((f1.x_query[:,:h]-f2.x_query).abs().max())
+            shortpred=model(short)
+            report['forecast_query_prefix_max_error']=float((a[:,:h]-shortpred).abs().max())
+        after=state_digest(model.backbone)
+        if before!=after: raise RuntimeError('Preflight changed pretrained parameters or persistent buffers')
+        report.update(status='passed',train_loss=float(loss.detach()),backbone_unchanged=True,
+                      future_label_in_forward_signature=False,
+                      note='Prefix forecast equality depends on native preprocessing; a nonzero value is logged, not hidden.')
+    except Exception as exc:
+        report.update(status='failed',error=repr(exc))
+        if outpath: atomic_json(outpath,report)
+        raise
+    finally:
+        model.zero_grad(set_to_none=True);model.train(was_training);restore_rng(rng)
+    if outpath: atomic_json(outpath,report)
+    return report

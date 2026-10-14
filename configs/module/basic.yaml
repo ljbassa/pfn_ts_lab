@@ -1,0 +1,9 @@
+module:
+  d_model: 64
+  n_heads: 4
+  n_layers: 1
+  features_per_variable: 4
+  dropout: 0.0
+  periods_hours: [6.0, 24.0, 168.0, 720.0]
+  time_scale_hours: 96.0
+  context_std_eps: 0.001

@@ -1,0 +1,16 @@
+{
+  "python": "3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]",
+  "torch": "2.10.0+cpu",
+  "platform": "Linux-6.18.44-x86_64-with-glibc2.41",
+  "cuda_available": false,
+  "unit_tests": 25,
+  "unit_tests_passed": true,
+  "offline_debug_train_resume_evaluate_passed": true,
+  "python_compileall_passed": true,
+  "shell_syntax_passed": true,
+  "new_module_parameter_count": 64128,
+  "actual_limix_checkpoint_tested": false,
+  "actual_ETTh1_training_tested": false,
+  "recommended_python312_torch291_cuda_environment_tested_here": false,
+  "note": "CPU tests use explicit debug ridge, not a pretrained PFN; no scientific model performance claim."
+}

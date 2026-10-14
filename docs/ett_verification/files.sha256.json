@@ -1,0 +1,15 @@
+{
+  "README_ETT_EXTENSION.md": "00d82876cbbdcfd879337d6e51b8597bee296e06b216ede45aed2b377646309b",
+  "docs/ETT_EXTENSION_VERIFICATION.md": "c8aef0dfc38b65e315db2bbeb0b3973cdd77c7b8bb006a2b25cac90e4ff29d7d",
+  "docs/ett_verification/pytest.log": "81d8f4e1b6b028a612b8134a11a33770dda14dfc6f762d8e3bee6fe70527d80b",
+  "docs/ett_verification/pytest.xml": "3f2516212a77f9f4a950e019d0542683498a2a38652830d81d10e1d5f99bd1ac",
+  "docs/ett_verification/status.json": "a686f6cb5c116b84698938cc062e8bfa9f5d609c4d46e603007b0cdc25a47d75",
+  "scripts/ett_experiments.py": "c7f5fa5e8de05135caa2d5930d1058ed0a003fc13708aad67ea1b68131ec4b78",
+  "scripts/run_ett_phase1.sh": "326f85ad14eafd4fd855c740402871f005f7e799629e6f072f4999428a10e6c2",
+  "src/pfn_ts/multidata/__init__.py": "af215d320951e92f368e95b29b16ac6b1bdb4be098ed113f84bcf88d43be3c98",
+  "src/pfn_ts/multidata/checkpoints.py": "e48336c8910bd22249ad0a874fba3a66cc35f092fe0eed84378aa1f4627f957d",
+  "src/pfn_ts/multidata/cli.py": "7910ab3b562c8fb7f73d5db892fcab0a2005239dbdd21c6ccbbcf1a1ba0c80fc",
+  "src/pfn_ts/multidata/data.py": "830beee44252d04cb9d4a15b5cf9be7f5d407defa7b9849d41d4dc427a4526bd",
+  "src/pfn_ts/multidata/runner.py": "3bd480b34e0b5e20ea6096f1f2f18b1bb249f8c471167dd5b719b7240c4a939d",
+  "tests/test_ett_extension.py": "2799a9dc1c1eb0f5df99b1827937ea8c9f420b4dd9fdc87bf3e53cc3f23243a3"
+}
