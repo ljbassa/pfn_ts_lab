@@ -1,0 +1,17 @@
+{
+  "README_SYNTHETIC.md": "8451b3bd0645993008ad249fd61426be85e5facfa5b786c220427724c39e6345",
+  "docs/SYNTHETIC_SOURCES.md": "ec0f7ab9e1b4fba13ae0037ca20371c6e2ac28c4cb3000cc49616de8cfca6b90",
+  "docs/SYNTHETIC_VERIFICATION.md": "b8e7c30bc47441c5271de2224f0c805f30a0aea5446947613f0319fd059e921e",
+  "docs/full_pytest.log": "9a4e88dc83ad528c1f5fdf02ea6e9496eba5012173aefecf47235de61d25c56b",
+  "docs/full_pytest.xml": "71e3ccfd0b7d51866d4f3fe5e6a27f6ad001034141af19cf3b8945d60ad1c6ec",
+  "docs/generator_smoke.log": "44a058a49776c98ef8ae2127a1059bed8e3098e8f48697b6e2ddcf3628b3e269",
+  "docs/pytest.log": "5624938d36f2f557519366a1f85a76340eec80eae819ffa0894282f8a211ad4d",
+  "docs/pytest.xml": "5b5af03f027d2a1b5d4db85004260ab4d1d226408d91775e7681064319340668",
+  "scripts/run_synthetic_controls.sh": "0cf73a8d1374689410ba9a5e49fdab36ae1236925d8d6107146d43df2a7ca5cd",
+  "scripts/synthetic_experiments.py": "ce767e4d2f065b783c50d3b1fe9839995f766c3652a5c30b494eb8516e20e72b",
+  "src/pfn_ts/synthetic/__init__.py": "4a8e4ede12c4e3dbb071d8d7e4201868c2b5ddd2bf64e632b4bbb7c4bd7380a1",
+  "src/pfn_ts/synthetic/bank.py": "03e92e1243c1887a95ab6fc1596c7b1fe5c13a5433dbc145de04bcfecd078e70",
+  "src/pfn_ts/synthetic/cli.py": "542213d88cd7673f1f45033a7356201164f418a03e59128dffe77e1ea186eaa4",
+  "src/pfn_ts/synthetic/runner.py": "fe85b2d18665530629a1e39a231afa02f354830f1981438fa475c3d86703b61d",
+  "tests/test_synthetic_extension.py": "4dd4ee88d6d614e2a86d67e82d9fa2d3002e33c02aa461500d56eddb1488e372"
+}

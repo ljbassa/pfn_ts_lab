@@ -1,0 +1,20 @@
+# Isolated CPU generator environment. Do not apply upstream requirements to pfn-ts.
+# This environment invokes only official-source/official-generate; training uses pfn-ts.
+name: timepfn-generator
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - numpy==1.23.5
+      - scipy==1.13.1
+      - scikit-learn==1.5.0
+      - pandas==2.2.2
+      - pyarrow==16.1.0
+      - gluonts==0.15.1
+      - joblib==1.4.2
+      - tqdm==4.66.4
+      - PyYAML>=6,<7
+      - torch==2.2.1
+# Use PYTHONPATH=src; do not install the training package or apply this env to pfn-ts.

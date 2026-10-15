@@ -1,0 +1,450 @@
+{
+  "objective": "context_normalized_mse",
+  "loss_divisor": 1.0,
+  "batch_size": 1,
+  "horizon": 96,
+  "channels": 160,
+  "feature_count": 649,
+  "target_chunk_size": 1,
+  "target_chunks": 160,
+  "target_tasks": 160,
+  "target_elements": 15360,
+  "targets_per_episode": 160,
+  "target_coverage": "160/160",
+  "input_grad_norm": {
+    "context": 26.55735969543457,
+    "query": 2.204408884048462
+  },
+  "input_grad_finite": true,
+  "module_gradients": {
+    "value_embedding.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.7209879755973816
+    },
+    "value_embedding.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03381737321615219
+    },
+    "time_embedding.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.47093653678894043
+    },
+    "time_embedding.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03381737321615219
+    },
+    "temporal.layers.0.self_attn.in_proj_weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.3837863504886627
+    },
+    "temporal.layers.0.self_attn.in_proj_bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.015787024050951004
+    },
+    "temporal.layers.0.self_attn.out_proj.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.37264448404312134
+    },
+    "temporal.layers.0.self_attn.out_proj.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.026936914771795273
+    },
+    "temporal.layers.0.linear1.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.9967353940010071
+    },
+    "temporal.layers.0.linear1.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.07029074430465698
+    },
+    "temporal.layers.0.linear2.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.8460243940353394
+    },
+    "temporal.layers.0.linear2.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 1.1225797607039567e-06
+    },
+    "temporal.layers.0.norm1.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03951523080468178
+    },
+    "temporal.layers.0.norm1.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.009805870242416859
+    },
+    "temporal.layers.0.norm2.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.06632466614246368
+    },
+    "temporal.layers.0.norm2.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03060797229409218
+    },
+    "cross_attention.q.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.847657561302185
+    },
+    "cross_attention.q.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.030661389231681824
+    },
+    "cross_attention.k.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 6.008664608001709
+    },
+    "cross_attention.k.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 8.730838629844584e-08
+    },
+    "cross_attention.v.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 2.7412428855895996
+    },
+    "cross_attention.v.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 1.5564539808110567e-06
+    },
+    "cross_attention.out.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 3.2174766063690186
+    },
+    "cross_attention.out.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 2.1771581941720797e-06
+    },
+    "projection.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 2.565342903137207
+    }
+  },
+  "backbone_parameter_gradients_absent": true,
+  "execution": "two-stage VJP; generator once; PFN graph released per target chunk",
+  "debug_only": false,
+  "gradient_norm_before_clipping": 8.331304550170898,
+  "status": "passed",
+  "completed_optimizer_updates": 1,
+  "loss": 1.1279445886611938,
+  "lookback": 96,
+  "device": "cuda:0",
+  "dtype": "float32",
+  "amp": false,
+  "runtime_seconds": 120.70844105677679,
+  "target_tasks_per_second": 1.3255079644740164,
+  "target_elements_per_second": 127.24876458950558,
+  "episodes_per_second": 0.008284424777962603,
+  "peak_gpu_allocated_bytes": 18151202816,
+  "peak_gpu_reserved_bytes": 18517852160,
+  "frozen_state_digest_before": "3094e2136d6dbccff1cca07ce397ea40df4516d32f8b2c38795760757a539043",
+  "frozen_state_digest_after": "3094e2136d6dbccff1cca07ce397ea40df4516d32f8b2c38795760757a539043",
+  "frozen_state_unchanged": true,
+  "trainable_state_changed": true,
+  "actual_limix_full160_gpu_update": true,
+  "measurement_scope": "one optimizer update including all target chunks and clipping; excludes model/data initialization",
+  "timestamp_kst": "2026-10-14T18:15:14.736490+09:00",
+  "data_origin": "random-tensor engineering diagnostic; NOT official TimePFN corpus",
+  "official_corpus_generated": false,
+  "official_corpus_training_completed": false,
+  "configuration": "configs/experiment/synthetic_fresh_full160.yaml",
+  "original_pretrained_pfn": {
+    "adapter": "LimiXBackbone",
+    "debug_only": false,
+    "code_revision": "9d78c1b420b29a75d9e0149b08399927c1be2457",
+    "checkpoint_sha256": "ee6d6ae865821ca790a40a0199d09a662f4509da5e4c26535809432e599e7a52",
+    "source_sha256": "6dcd9f38879105f1d2befae2bd1561f747c7111d34a752b95749e0061fd8f53e",
+    "execution": "FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval",
+    "feature_seed": 12345
+  },
+  "physical_gpu_index": 5,
+  "cuda_visible_devices": "5",
+  "gpu_name": "NVIDIA RTX A6000",
+  "gpu_total_memory_bytes": 50897289216,
+  "torch_version": "2.9.1+cu126",
+  "cuda_runtime": "12.6",
+  "generator_initialization": "fresh random initialization from config and seed0; no ETTh checkpoints/stats",
+  "native_precision_note": "Model and inputs FP32, AMP disabled. Unmodified pinned native core mixed_y_embedding explicitly casts its label embedding intermediate to float16 (transformer.py lines236/242); subsequent concatenation with FP32 feature embeddings yields FP32.",
+  "legacy_native_task_batch_limit": "Unmodified native core y[data][eval_pos:] masks the batch axis; fresh path explicitly rejects targetchunk>lookback. Here chunk1<=96; all160 targets processed with all649 features.",
+  "shape_checks": {
+    "160": {
+      "output_shape": [
+        1,
+        96,
+        160
+      ],
+      "feature_width": 649,
+      "evidence": "all160 scalar PFN target chunks each returned [1,96], checked by full_target_backward"
+    },
+    "7": {
+      "output_shape": [
+        1,
+        96,
+        7
+      ],
+      "feature_width": 37,
+      "same_state_unchanged": true
+    },
+    "1": {
+      "output_shape": [
+        1,
+        96,
+        1
+      ],
+      "feature_width": 13,
+      "same_state_unchanged": true
+    },
+    "16": {
+      "output_shape": [
+        1,
+        96,
+        16
+      ],
+      "feature_width": 73,
+      "same_state_unchanged": true
+    }
+  },
+  "same_parameter_state_strict_reload": true,
+  "full96_native_chunk_invariance": {
+    "status": "not_completed",
+    "reason": "Optional audit interrupted after resource concern; full160 optimizer update and same-state shape checks had already completed and been saved."
+  },
+  "native_chunk_invariance": {
+    "status": "passed",
+    "chunk_sizes": [
+      16,
+      1,
+      7,
+      16
+    ],
+    "max_absolute_prediction_difference": 4.172325134277344e-06,
+    "feature_count": 649,
+    "debug_only": false,
+    "native_feature_seed": 12345,
+    "lookback": 16,
+    "horizon": 4,
+    "channels": 160,
+    "targets_evaluated": 160,
+    "runtime_seconds": 21.63468223484233,
+    "fixture": "fresh random module seed0 with original frozen PFN; separate shorter audit, not replacement for required96/96update"
+  },
+  "actual_native_compact_vjp_equivalence": {
+    "status": "passed_with_tolerance",
+    "reference_loss": 2.2123918533325195,
+    "vjp_loss": 2.212390661239624,
+    "loss_absolute_difference": 1.1920928955078125e-06,
+    "channels": 3,
+    "lookback": 8,
+    "horizon": 5,
+    "target_chunk_size": 2,
+    "final_chunk_size": 1,
+    "all_trainable_parameters_compared": 25,
+    "attention_backend": "forced Torch SDPA MATH for deterministic compact equivalence test only",
+    "tolerance": {
+      "gradient_absolute": 0.001,
+      "gradient_relative": 0.001,
+      "weight_absolute": 1e-07,
+      "weight_relative": 1e-06,
+      "loss_absolute": 1e-05,
+      "loss_relative": 0.0001
+    },
+    "max_absolute_gradient_difference": 0.0009012222290039062,
+    "overall_gradient_relative_l2_error": 0.00012561598922684961,
+    "max_absolute_weight_difference_after_one_sgd_update": 8.940696716308594e-08,
+    "frozen_state_unchanged": true,
+    "per_parameter_errors": {
+      "value_embedding.weight": {
+        "maximum_absolute_difference": 0.00021570920944213867,
+        "reference_gradient_l2": 4.130918502807617,
+        "difference_l2": 0.0005261779297143221,
+        "relative_l2": 0.0001273755290395345
+      },
+      "value_embedding.bias": {
+        "maximum_absolute_difference": 1.2099742889404297e-05,
+        "reference_gradient_l2": 0.30104848742485046,
+        "difference_l2": 3.83961305487901e-05,
+        "relative_l2": 0.00012754135015667457
+      },
+      "time_embedding.weight": {
+        "maximum_absolute_difference": 3.743171691894531e-05,
+        "reference_gradient_l2": 2.067958354949951,
+        "difference_l2": 0.0001849236577982083,
+        "relative_l2": 8.942329876013573e-05
+      },
+      "time_embedding.bias": {
+        "maximum_absolute_difference": 1.2092292308807373e-05,
+        "reference_gradient_l2": 0.3010484576225281,
+        "difference_l2": 3.842955993604846e-05,
+        "relative_l2": 0.00012765240599316957
+      },
+      "temporal.layers.0.self_attn.in_proj_weight": {
+        "maximum_absolute_difference": 1.710653305053711e-05,
+        "reference_gradient_l2": 2.1632776260375977,
+        "difference_l2": 0.0001915435859700665,
+        "relative_l2": 8.85432288785376e-05
+      },
+      "temporal.layers.0.self_attn.in_proj_bias": {
+        "maximum_absolute_difference": 6.932765245437622e-06,
+        "reference_gradient_l2": 0.14986778795719147,
+        "difference_l2": 1.8750419258140028e-05,
+        "relative_l2": 0.00012511307141929614
+      },
+      "temporal.layers.0.self_attn.out_proj.weight": {
+        "maximum_absolute_difference": 4.842132329940796e-05,
+        "reference_gradient_l2": 2.0037546157836914,
+        "difference_l2": 0.0002517063694540411,
+        "relative_l2": 0.00012561736226149423
+      },
+      "temporal.layers.0.self_attn.out_proj.bias": {
+        "maximum_absolute_difference": 9.588897228240967e-06,
+        "reference_gradient_l2": 0.26436886191368103,
+        "difference_l2": 3.241180456825532e-05,
+        "relative_l2": 0.0001226006888013842
+      },
+      "temporal.layers.0.linear1.weight": {
+        "maximum_absolute_difference": 3.730505704879761e-05,
+        "reference_gradient_l2": 5.156946182250977,
+        "difference_l2": 0.0007212567725218832,
+        "relative_l2": 0.000139861217672638
+      },
+      "temporal.layers.0.linear1.bias": {
+        "maximum_absolute_difference": 1.4670193195343018e-05,
+        "reference_gradient_l2": 0.37126633524894714,
+        "difference_l2": 4.866143353865482e-05,
+        "relative_l2": 0.00013106880133914004
+      },
+      "temporal.layers.0.linear2.weight": {
+        "maximum_absolute_difference": 0.00012055784463882446,
+        "reference_gradient_l2": 9.936388969421387,
+        "difference_l2": 0.0012964308261871338,
+        "relative_l2": 0.00013047303504088036
+      },
+      "temporal.layers.0.linear2.bias": {
+        "maximum_absolute_difference": 2.86102294921875e-06,
+        "reference_gradient_l2": 6.264495823415928e-06,
+        "difference_l2": 9.361376214656048e-06,
+        "relative_l2": 1.4943542909972667
+      },
+      "temporal.layers.0.norm1.weight": {
+        "maximum_absolute_difference": 6.8284571170806885e-06,
+        "reference_gradient_l2": 0.2268560826778412,
+        "difference_l2": 1.71189931279514e-05,
+        "relative_l2": 7.546190926809803e-05
+      },
+      "temporal.layers.0.norm1.bias": {
+        "maximum_absolute_difference": 4.325993359088898e-06,
+        "reference_gradient_l2": 0.09789973497390747,
+        "difference_l2": 1.4689761883346364e-05,
+        "relative_l2": 0.00015004904647863984
+      },
+      "temporal.layers.0.norm2.weight": {
+        "maximum_absolute_difference": 1.498684287071228e-05,
+        "reference_gradient_l2": 0.355815589427948,
+        "difference_l2": 5.005006096325815e-05,
+        "relative_l2": 0.00014066292329609464
+      },
+      "temporal.layers.0.norm2.bias": {
+        "maximum_absolute_difference": 9.71183180809021e-06,
+        "reference_gradient_l2": 0.23084701597690582,
+        "difference_l2": 2.8183521862956695e-05,
+        "relative_l2": 0.0001220874428187376
+      },
+      "cross_attention.q.weight": {
+        "maximum_absolute_difference": 0.00024247169494628906,
+        "reference_gradient_l2": 9.57868480682373,
+        "difference_l2": 0.0011359084164723754,
+        "relative_l2": 0.0001185870961808002
+      },
+      "cross_attention.q.bias": {
+        "maximum_absolute_difference": 5.710124969482422e-05,
+        "reference_gradient_l2": 1.5762274265289307,
+        "difference_l2": 0.00013575372577179223,
+        "relative_l2": 8.612572239701512e-05
+      },
+      "cross_attention.k.weight": {
+        "maximum_absolute_difference": 0.0002205371856689453,
+        "reference_gradient_l2": 24.843839645385742,
+        "difference_l2": 0.003453095443546772,
+        "relative_l2": 0.00013899201946379158
+      },
+      "cross_attention.k.bias": {
+        "maximum_absolute_difference": 2.3655593395233154e-07,
+        "reference_gradient_l2": 4.804388709089835e-07,
+        "difference_l2": 5.99014242652629e-07,
+        "relative_l2": 1.246806365853168
+      },
+      "cross_attention.v.weight": {
+        "maximum_absolute_difference": 0.00023305416107177734,
+        "reference_gradient_l2": 20.780019760131836,
+        "difference_l2": 0.0028914932627230883,
+        "relative_l2": 0.00013914776290399174
+      },
+      "cross_attention.v.bias": {
+        "maximum_absolute_difference": 5.727633833885193e-06,
+        "reference_gradient_l2": 1.164383957075188e-05,
+        "difference_l2": 1.5272036762326024e-05,
+        "relative_l2": 1.3115980059264816
+      },
+      "cross_attention.out.weight": {
+        "maximum_absolute_difference": 0.00022411346435546875,
+        "reference_gradient_l2": 22.916271209716797,
+        "difference_l2": 0.0026450154837220907,
+        "relative_l2": 0.0001154208492086867
+      },
+      "cross_attention.out.bias": {
+        "maximum_absolute_difference": 6.67572021484375e-06,
+        "reference_gradient_l2": 1.1388231541786809e-05,
+        "difference_l2": 1.607635749678593e-05,
+        "relative_l2": 1.4116640883000133
+      },
+      "projection.weight": {
+        "maximum_absolute_difference": 0.0009012222290039062,
+        "reference_gradient_l2": 21.74816131591797,
+        "difference_l2": 0.002244808943942189,
+        "relative_l2": 0.00010321833240675676
+      }
+    },
+    "debug_only": false,
+    "fixture": "compact actual native LimiX, separate from full160profile",
+    "strict_tolerance_attempt": {
+      "status": "failed_strict_tolerance",
+      "tolerance": {
+        "absolute": 5e-05,
+        "relative": 0.001
+      }
+    },
+    "all_parameters_within_declared_tolerance": true,
+    "precision_note": "Declared native FP32 tolerance is distinct from the tighter deterministic CPU debug fixture. Batch-dependent finite precision remains; the unmodified native PFN also explicitly casts label embedding intermediates to FP16. This does not claim bit-exact native gradients."
+  },
+  "native_compact_default_sdpa_attempt": {
+    "status": "failed_strict_tolerance",
+    "absolute_tolerance": 5e-05,
+    "relative_tolerance": 0.001,
+    "maximum_observed_absolute_gradient_difference": 0.00032335519790649414,
+    "maximum_observed_relative_element_error": 0.0029964856803417206,
+    "reason": "Supplemental default-SDPA compact comparison failed first parameter before all-error collection. Subsequent explicit MATH result recorded separately."
+  }
+}

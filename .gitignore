@@ -5,7 +5,9 @@ __pycache__/
 .pytest_cache/
 assets/data/*
 assets/checkpoints/*
+assets/synthetic/
 vendor/*
 runs/
+artifacts/tmux_transfer*/
 !**/.gitkeep
 .DS_Store

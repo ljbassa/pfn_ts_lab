@@ -195,3 +195,12 @@ pfn-ts evaluate --checkpoint runs/etth1_B2_seed0/best.pt \
 새 head가 필요하지 않습니다. 다만 96→96으로만 학습한 모델의 48→192 결과는 **학습하지 않은 길이 조합 stress test**이지 범용 예측 성능의 보장이 아닙니다. 미래 시점들의 계산을 나누어도 예측을 다음 입력으로 넣는 AR는 사용하지 않습니다.
 
 더 자세한 설계: [ARCHITECTURE](docs/ARCHITECTURE.md) · [EXPERIMENT](docs/EXPERIMENT.md) · [BACKBONES](docs/BACKBONES.md) · [VERIFICATION](docs/VERIFICATION.md) · [SOURCES](docs/SOURCES.md).
+
+160-variable 공식 TimePFN prior에서 새 temporal module을 처음부터 학습하고 같은 가중치를
+7-variable ETTh에 평가하는 독립 경로는 [README_SYNTHETIC.md](README_SYNTHETIC.md)에
+설정·데이터 준비·학습·재개·평가 명령을 설명합니다. 기본 package는
+`src/pfn_ts/synthetic/`, CLI는 `scripts/synthetic_experiments.py`입니다.
+기존 continuation checkpoint는 `synthetic/legacy/`와
+`scripts/synthetic_continuation.py`로 지원합니다.
+이번 구현의 CPU 테스트와 실제 C160 LimiX GPU 1-update 측정은
+[FRESH_SYNTHETIC_VERIFICATION](docs/FRESH_SYNTHETIC_VERIFICATION.md)에 기록합니다.

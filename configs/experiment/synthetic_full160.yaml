@@ -1,0 +1,73 @@
+# This file includes architecture/PFN configuration only: no ETT training schema.
+includes:
+  - ../module/basic.yaml
+  - ../backbone/limix16m.yaml
+  - ../policy/frozen.yaml
+protocol: pfn-ts-synthetic-fresh-full160-v1
+profile_name: full160
+strict_synthetic: true
+debug_smoke: false
+architecture_search_disclosure: "Earlier ETT experiments informed this architecture; strict refers to this run's gradient and selection data. The raw PFN pretraining corpus is not independently audited here."
+data:
+  train_corpus: assets/synthetic/timepfn_train
+  validation_corpus: assets/synthetic/timepfn_validation
+  lookback: 96
+  horizon: 96
+  channels: 160
+  crop_stride:
+    correlated: 8
+    independent: 1
+  max_series: null
+  max_channels: null
+  noise: 0.1
+  time_step_hours: 1.0
+  # null: traverse independent windows, then correlated windows, per corpus epoch.
+  # 0: combined pool; positive integer: explicit initial independent update budget.
+  independent_first_updates: null
+run:
+  variant: B2
+  seed: 0
+  device: cuda:0
+  output_dir: runs/synthetic/full160_seed0
+  deterministic: true
+training:
+  max_updates: 50000
+  val_every: 500
+  save_last_every: 500
+  grad_accum_steps: 1
+  batch_size: 1
+  target_chunk_size: 1
+  precision: fp32
+  lr: 0.0001
+  weight_decay: 0.0001
+  clip_grad_norm: 1.0
+  log_every: 16
+  allow_debug_backbone: false
+  early_stopping:
+    enabled: false
+    patience_validations: 10
+    min_delta: 0.0
+  scheduler:
+    name: none
+validation:
+  mode: synthetic
+  selection_source: synthetic
+  metric: context_normalized_mse
+  direction: min
+  channels: 160
+  num_episodes: 32
+  fixed_seed: 910001
+  noise_mode: fixed
+  noise: 0.1
+  batch_size: 1
+  episodes_path: null
+  real_datasets: []
+  real_split: val
+  real_data_root: assets/data
+  real_stride: 1
+  real_max_origins: 240
+evaluation:
+  stride: 1
+  batch_size: 1
+  save_predictions: true
+  allow_test: false

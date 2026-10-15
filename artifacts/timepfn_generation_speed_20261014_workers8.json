@@ -1,0 +1,108 @@
+{
+  "created_kst": "2026-10-14T22:28:37.838274+09:00",
+  "purpose": "Small official-generator speed diagnostic; no training corpus or import",
+  "source_revision": "e11d5c2982b0e49b87873cbddcb7712641861268",
+  "cpu": "AMD EPYC 9354, 64 physical cores / 128 logical CPUs",
+  "parameters": {
+    "dirichlet_min": 0.1,
+    "dirichlet_max": 5.0,
+    "weibull_shape": 1.5,
+    "weibull_scale": 3.5
+  },
+  "author_defaults_verified": false,
+  "numerical_threads": 1,
+  "results": [
+    {
+      "family": "correlated",
+      "workers": 1,
+      "rows": 16,
+      "total_seconds": 25.62946591200307,
+      "rows_per_second_including_startup": 0.6242814444489343,
+      "rows_per_second_after_first_row": 0.6242814444489343,
+      "first_row_seconds": 1.9501150492578745,
+      "execution": {
+        "workers": 1,
+        "mode": "sequential",
+        "multiprocessing_start_method": null,
+        "max_pending_rows": 1,
+        "worker_blas_threads": null,
+        "worker_torch_threads": null,
+        "parent_thread_environment": {
+          "OPENBLAS_NUM_THREADS": "1",
+          "OMP_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": "1"
+        }
+      }
+    },
+    {
+      "family": "correlated",
+      "workers": 8,
+      "rows": 128,
+      "total_seconds": 26.227723181713372,
+      "rows_per_second_including_startup": 4.8803321246445375,
+      "rows_per_second_after_first_row": 5.595327522733346,
+      "first_row_seconds": 2.944011944811791,
+      "execution": {
+        "workers": 8,
+        "mode": "ordered_process_pool",
+        "multiprocessing_start_method": "spawn",
+        "max_pending_rows": 16,
+        "worker_blas_threads": 1,
+        "worker_torch_threads": 1,
+        "parent_thread_environment": {
+          "OPENBLAS_NUM_THREADS": "1",
+          "OMP_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": "1"
+        }
+      },
+      "serial_prefix_values_equal": true,
+      "serial_prefix_identities_equal": true
+    },
+    {
+      "family": "independent",
+      "workers": 1,
+      "rows": 16,
+      "total_seconds": 7.554298828821629,
+      "rows_per_second_including_startup": 2.1179993487887727,
+      "rows_per_second_after_first_row": 2.1179993487887727,
+      "first_row_seconds": 0.5331725357100368,
+      "execution": {
+        "workers": 1,
+        "mode": "sequential",
+        "multiprocessing_start_method": null,
+        "max_pending_rows": 1,
+        "worker_blas_threads": null,
+        "worker_torch_threads": null,
+        "parent_thread_environment": {
+          "OPENBLAS_NUM_THREADS": "1",
+          "OMP_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": "1"
+        }
+      }
+    },
+    {
+      "family": "independent",
+      "workers": 8,
+      "rows": 128,
+      "total_seconds": 9.430718261282891,
+      "rows_per_second_including_startup": 13.572667155745117,
+      "rows_per_second_after_first_row": 17.824587423680168,
+      "first_row_seconds": 1.8460994572378695,
+      "execution": {
+        "workers": 8,
+        "mode": "ordered_process_pool",
+        "multiprocessing_start_method": "spawn",
+        "max_pending_rows": 16,
+        "worker_blas_threads": 1,
+        "worker_torch_threads": 1,
+        "parent_thread_environment": {
+          "OPENBLAS_NUM_THREADS": "1",
+          "OMP_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": "1"
+        }
+      },
+      "serial_prefix_values_equal": true,
+      "serial_prefix_identities_equal": true
+    }
+  ]
+}

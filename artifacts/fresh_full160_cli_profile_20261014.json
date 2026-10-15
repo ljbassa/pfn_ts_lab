@@ -1,0 +1,205 @@
+{
+  "objective": "context_normalized_mse",
+  "loss_divisor": 1.0,
+  "batch_size": 1,
+  "horizon": 96,
+  "channels": 160,
+  "feature_count": 649,
+  "target_chunk_size": 1,
+  "target_chunks": 160,
+  "target_tasks": 160,
+  "target_elements": 15360,
+  "targets_per_episode": 160,
+  "target_coverage": "160/160",
+  "input_grad_norm": {
+    "context": 22.091238021850586,
+    "query": 1.9033794403076172
+  },
+  "input_grad_finite": true,
+  "module_gradients": {
+    "value_embedding.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.7574728727340698
+    },
+    "value_embedding.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03948596119880676
+    },
+    "time_embedding.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.37037158012390137
+    },
+    "time_embedding.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03948596492409706
+    },
+    "temporal.layers.0.self_attn.in_proj_weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.349833220243454
+    },
+    "temporal.layers.0.self_attn.in_proj_bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.02188720926642418
+    },
+    "temporal.layers.0.self_attn.out_proj.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.3800094425678253
+    },
+    "temporal.layers.0.self_attn.out_proj.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03352800011634827
+    },
+    "temporal.layers.0.linear1.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.9979161620140076
+    },
+    "temporal.layers.0.linear1.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.07151377201080322
+    },
+    "temporal.layers.0.linear2.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.8750779628753662
+    },
+    "temporal.layers.0.linear2.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 1.6901927892831736e-06
+    },
+    "temporal.layers.0.norm1.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03175480291247368
+    },
+    "temporal.layers.0.norm1.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.016706299036741257
+    },
+    "temporal.layers.0.norm2.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 0.06899573653936386
+    },
+    "temporal.layers.0.norm2.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.03775506839156151
+    },
+    "cross_attention.q.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 1.4344922304153442
+    },
+    "cross_attention.q.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 0.04237815737724304
+    },
+    "cross_attention.k.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 4.5353498458862305
+    },
+    "cross_attention.k.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 7.576419847055149e-08
+    },
+    "cross_attention.v.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 3.824760913848877
+    },
+    "cross_attention.v.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 2.8107860998716205e-06
+    },
+    "cross_attention.out.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 3.625237464904785
+    },
+    "cross_attention.out.bias": {
+      "present": true,
+      "finite": true,
+      "norm": 4.226689270581119e-06
+    },
+    "projection.weight": {
+      "present": true,
+      "finite": true,
+      "norm": 3.1150383949279785
+    }
+  },
+  "backbone_parameter_gradients_absent": true,
+  "execution": "two-stage VJP; generator once; PFN graph released per target chunk",
+  "debug_only": false,
+  "gradient_norm_before_clipping": 8.100022315979004,
+  "status": "passed",
+  "completed_optimizer_updates": 1,
+  "loss": 1.0946394205093384,
+  "lookback": 96,
+  "device": "cuda:0",
+  "dtype": "float32",
+  "amp": false,
+  "runtime_seconds": 120.98130748979747,
+  "target_tasks_per_second": 1.3225183569246268,
+  "target_elements_per_second": 126.96176226476418,
+  "episodes_per_second": 0.008265739730778918,
+  "peak_gpu_allocated_bytes": 18151202304,
+  "peak_gpu_reserved_bytes": 18517852160,
+  "frozen_state_digest_before": "3094e2136d6dbccff1cca07ce397ea40df4516d32f8b2c38795760757a539043",
+  "frozen_state_digest_after": "3094e2136d6dbccff1cca07ce397ea40df4516d32f8b2c38795760757a539043",
+  "frozen_state_unchanged": true,
+  "trainable_state_changed": true,
+  "actual_limix_full160_gpu_update": true,
+  "pretrained_pfn_identity": {
+    "adapter": "LimiXBackbone",
+    "debug_only": false,
+    "code_revision": "9d78c1b420b29a75d9e0149b08399927c1be2457",
+    "checkpoint_sha256": "ee6d6ae865821ca790a40a0199d09a662f4509da5e4c26535809432e599e7a52",
+    "source_sha256": "6dcd9f38879105f1d2befae2bd1561f747c7111d34a752b95749e0061fd8f53e",
+    "execution": "FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval",
+    "feature_seed": 12345
+  },
+  "native_precision_note": "FP32 parameters and inputs; AMP disabled. The unchanged legacy native LimiX mixed_y_embedding uses an explicit FP16 label-embedding intermediate.",
+  "measurement_scope": "one optimizer update including all target chunks and clipping; excludes model/data initialization",
+  "input_source": "diagnostic random tensor, not an official corpus",
+  "official_corpus_generated": false,
+  "full_training_run": false,
+  "same_state_shape_smoke": {
+    "160": [
+      1,
+      96,
+      160
+    ],
+    "7": [
+      1,
+      96,
+      7
+    ],
+    "1": [
+      1,
+      96,
+      1
+    ],
+    "16": [
+      1,
+      96,
+      16
+    ]
+  },
+  "generalization_accuracy_tested": false
+}
