@@ -31,9 +31,12 @@ def context_normalized_mse(pred, batch, eps=1e-3):
 def synthetic_metrics(model, fixed, device):
     scores = []
     families = {}
+    channel_scores = {}
+    length_scores = {}
+    group_scores = {}
     entries = fixed.manifest['episodes']
-    # Every fixed episode has the same C/H. Uniform per-episode averaging equals
-    # uniform weighting of all forecast elements, with no curriculum-dependent mix.
+    # Variable shapes use equal length/channel group weights, so additional
+    # forecast elements in a long horizon cannot dominate model selection.
     with validation_context(model):
         for i, raw in enumerate(fixed.batches(batch_size=1)):
             batch = raw.to(device)
@@ -46,13 +49,44 @@ def synthetic_metrics(model, fixed, device):
             family = entries[i]['family']
             scores.append(score)
             families.setdefault(family, []).append(score)
+            channels = int(batch.target.shape[-1])
+            pair = (int(batch.inputs.z_context.shape[1]), int(batch.target.shape[1]))
+            channel_scores.setdefault(channels, []).append(score)
+            length_scores.setdefault(pair, []).append(score)
+            group_scores.setdefault((*pair, channels), []).append(score)
     if not scores:
         raise ValueError('Synthetic validation needs at least one fixed episode')
-    return dict(overall=float(np.mean(scores)),
+    mixed = bool(fixed.manifest.get('channel_mix'))
+    variable_lengths = bool(fixed.manifest.get('length_pairs'))
+    overall = (float(np.mean([np.mean(values) for values in group_scores.values()]))
+               if variable_lengths else float(np.mean([np.mean(values) for values in channel_scores.values()]))
+               if mixed else float(np.mean(scores)))
+    result = dict(overall=overall,
                 families={k: float(np.mean(v)) for k, v in families.items()},
                 family_counts={k: len(v) for k, v in families.items()},
-                weighting='uniform forecast elements; equal C,H and uniform episodes',
+                weighting=('equal length/channel groups; equal episodes within each group' if variable_lengths else
+                           'equal channel-count groups; equal episodes within each group' if mixed else
+                           'uniform forecast elements; equal C,H and uniform episodes'),
                 episodes=len(scores), fixed_manifest_sha256=fixed.digest)
+    if mixed:
+        result['channels'] = {
+            str(c): (float(np.mean([np.mean(v) for (_, _, channel), v in group_scores.items() if channel == c]))
+                     if variable_lengths else float(np.mean(values)))
+            for c, values in channel_scores.items()}
+        result['channel_episode_counts'] = {str(c): len(values) for c, values in channel_scores.items()}
+    if variable_lengths:
+        result['lengths'] = {
+            f'{L}-{H}': float(np.mean([np.mean(v) for (l, h, _), v in group_scores.items()
+                                      if (l, h) == (L, H)])) for L, H in length_scores}
+        result['length_episode_counts'] = {f'{L}-{H}': len(values) for (L, H), values in length_scores.items()}
+        if mixed:
+            result['length_channels'] = {
+                f'{L}-{H}': {str(c): float(np.mean(values)) for (l, h, c), values in group_scores.items()
+                             if (l, h) == (L, H)} for L, H in length_scores}
+            result['length_channel_episode_counts'] = {
+                f'{L}-{H}': {str(c): len(values) for (l, h, c), values in group_scores.items()
+                             if (l, h) == (L, H)} for L, H in length_scores}
+    return result
 
 
 def real_metrics(model, cfg):

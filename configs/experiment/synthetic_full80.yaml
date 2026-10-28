@@ -1,0 +1,12 @@
+# Same training recipe as full20, regenerated with eighty observed channels.
+includes:
+  - synthetic_full20.yaml
+profile_name: full80
+data:
+  train_corpus: assets/synthetic/timepfn80_train
+  validation_corpus: assets/synthetic/timepfn80_validation
+  channels: 80
+run:
+  output_dir: runs/synthetic/full80_lr0.0001_a4_s0
+validation:
+  channels: 80

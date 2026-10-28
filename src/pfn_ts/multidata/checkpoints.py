@@ -3,7 +3,7 @@ from pathlib import Path
 from copy import deepcopy
 import torch
 from ..model import TemporalPFN
-from ..engine.checkpoints import cpu_state, capture_rng
+from ..engine.checkpoints import cpu_state, capture_rng, needs_backbone_state
 from ..engine.repro import state_digest, seed_all
 from .data import verify_old_source, SPECS
 
@@ -48,6 +48,7 @@ def load(path, device=None, data_root=None):
     model.feature_generator.load_state_dict(saved['feature_state'], strict=True)
     if saved['backbone_state'] is not None:
         model.backbone.load_state_dict(saved['backbone_state'], strict=True)
+        model._persist_backbone_state = True
     if state_digest(model.backbone) != saved['backbone_current_digest']:
         raise RuntimeError('Restored backbone hash differs from checkpoint')
     model.eval()
@@ -57,7 +58,7 @@ def save(path, model, cfg, tables, options, *, step, best, bad_checks, optimizer
          phase='trained', best_step=0, coverage=None):
     s = dict(format_version=2, suite_format=FORMAT, config=deepcopy(cfg),
              feature_state=cpu_state(model.feature_generator),
-             backbone_state=None if cfg['policy']['mode']=='frozen' else cpu_state(model.backbone),
+             backbone_state=cpu_state(model.backbone) if needs_backbone_state(model,cfg) else None,
              backbone_identity=model.backbone.identity(),
              backbone_current_digest=state_digest(model.backbone),
              source_manifests={n:{'data_config':t.cfg, 'manifest':t.manifest()} for n,t in tables.items()},

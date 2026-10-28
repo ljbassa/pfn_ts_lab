@@ -11,7 +11,7 @@ class DebugRidgeBackbone(ScalarBackbone):
         super().__init__()
         self.log_alpha=nn.Parameter(torch.tensor(-2.0))
 
-    def forward(self,xc,yc,xq):
+    def forward_scalar(self,xc,yc,xq):
         check_contract(xc,yc,xq)
         xc,xq=normalize_features(xc,xq)
         a=torch.cat([xc,torch.ones_like(xc[...,:1])],-1)

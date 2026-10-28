@@ -43,8 +43,11 @@ class TemporalFeatureGenerator(nn.Module):
         self.time=TimeFeatures(cfg['periods_hours'],cfg['time_scale_hours'])
         self.value_embedding=nn.Linear(1,D)
         self.time_embedding=nn.Linear(self.time.out_dim,D)
+        # One encoder block: pre-LN time self-attention + D -> 4D -> D FFN.
+        # D is the embedding width; A is the number of heads (width D/A each).
         layer=nn.TransformerEncoderLayer(D,A,dim_feedforward=4*D,
             dropout=cfg['dropout'],activation='gelu',batch_first=True,norm_first=True)
+        # n_layers independent copies of this block, preserving [B*C,L,D].
         self.temporal=nn.TransformerEncoder(layer,cfg['n_layers'],enable_nested_tensor=False)
         self.cross_attention=TimeQueryAttention(self.time.out_dim,D,A)
         # Shared across C; NOT shared with a PFN encoder/decoder.
@@ -58,7 +61,9 @@ class TemporalFeatureGenerator(nn.Module):
         psi=self.time(times,origin)
         e=self.value_embedding(z_context.unsqueeze(-1))+self.time_embedding(psi[:,:L])[:,:,None,:]
         D=e.shape[-1]
-        # Variable-specific memories, with shared encoder parameters.
+        # Each variable is a separate length-L sequence. Attention runs across
+        # observed times, not across C. All variables share encoder parameters.
+        # No causal mask is needed: all L values are already observed context.
         memory=self.temporal(e.permute(0,2,1,3).reshape(B*C,L,D)).reshape(B,C,L,D)
         h=self.cross_attention(psi,memory)
         feature_blocks=self.projection(h) # [B,L+H,C,p]

@@ -73,6 +73,41 @@ def _load_generator(source, family):
     return module
 
 
+def verify_numerical_backend():
+    """Reject broken BLAS/LAPACK results before generating or writing a corpus."""
+    import numpy as np
+    from threadpoolctl import threadpool_info
+
+    libraries = [{key: library.get(key) for key in
+                  ('internal_api', 'version', 'architecture', 'num_threads')}
+                 for library in threadpool_info() if library['user_api'] == 'blas']
+    message = (
+        f'Numerical backend check failed (NumPy {np.__version__}, BLAS {libraries}). '
+        'The eigensolver cannot reliably sample the GP prior. Repair the generator environment: '
+        'conda run -n timepfn-generator python -m pip install "numpy==1.26.4". '
+        'Restart generation in a new raw directory; do not reuse partial data.'
+    )
+    grid = np.linspace(0, 1, 128)
+    covariance = np.exp(-0.5 * (grid[:, None] - grid[None, :]) ** 2)
+    try:
+        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    except np.linalg.LinAlgError as error:
+        raise RuntimeError(message) from error
+    if not np.isfinite(eigenvalues).all() or not np.isfinite(eigenvectors).all():
+        raise RuntimeError(message)
+    with np.errstate(over='ignore', invalid='ignore'):
+        orthogonality_error = float(np.max(np.abs(eigenvectors.T @ eigenvectors - np.eye(len(grid)))))
+        relative_residual = float(np.max(np.abs(covariance @ eigenvectors - eigenvectors * eigenvalues))
+                                  / max(1.0, float(np.max(np.abs(covariance)))))
+    if (not np.isfinite([orthogonality_error, relative_residual]).all()
+            or max(orthogonality_error, relative_residual) > 1e-8):
+        raise RuntimeError(f'{message} Orthogonality error={orthogonality_error}, '
+                           f'relative residual={relative_residual}.')
+    return {'numpy_version': np.__version__, 'blas_libraries': libraries,
+            'eigh_probe': {'size': len(grid), 'max_orthogonality_error': orthogonality_error,
+                           'max_relative_residual': relative_residual}}
+
+
 def _generate_row(module, row, *, family, latent_pool, length, channels,
                   max_kernels, params):
     """Keep each trajectory's RNG recipe independent of worker scheduling."""
@@ -126,6 +161,7 @@ def _worker_init(source, family, length, row_options):
     _WORKER_GENERATOR.LENGTH = length
     _WORKER_ROW_OPTIONS = row_options
     _WORKER_THREAD_LIMITER = threadpool_limits(limits=1)
+    verify_numerical_backend()
 
 
 def _worker_generate_row(row):
@@ -179,8 +215,8 @@ def generate_official(source, out, *, family, seed, namespace, purpose,
         raise FileExistsError(out)
     if family not in {'correlated', 'independent'} or purpose not in {'train', 'validation'} or not namespace:
         raise ValueError('Explicit family, purpose and namespace required')
-    if channels != 160 or length != 1024:
-        raise ValueError('Official profile preserves length=1024 and C=160; smoke reduces rows only')
+    if channels not in (20, 40, 80, 160) or length != 1024:
+        raise ValueError('Official-source profiles require length=1024 and C=20, 40, 80 or 160')
     num_series = int(num_series if num_series is not None else (15000 if family == 'correlated' else 20000))
     if num_series < 1 or max_kernels < 1:
         raise ValueError('Counts/max_kernels must be positive')
@@ -189,6 +225,7 @@ def generate_official(source, out, *, family, seed, namespace, purpose,
     if family == 'correlated':
         if any(value is None or not np.isfinite(value) or value <= 0 for value in params.values()) or dirichlet_max < dirichlet_min:
             raise ValueError('Unpublished LMC constants require explicit positive Dirichlet/Weibull parameters')
+    numerical_backend = verify_numerical_backend()
     module = _load_generator(source, family) if workers == 1 else None
     if module is not None:
         module.LENGTH = length
@@ -226,6 +263,7 @@ def generate_official(source, out, *, family, seed, namespace, purpose,
                                'numpy_global_seed': 'four little-endian uint32 words'},
                 'recipe': {'num_series': num_series, 'length': length, 'channels': channels,
                            'max_kernels': max_kernels, **(params if family == 'correlated' else {})},
+                'numerical_backend': numerical_backend,
                 'execution': {'workers': workers,
                               'mode': 'sequential' if workers == 1 else 'ordered_process_pool',
                               'multiprocessing_start_method': None if workers == 1 else 'spawn',
@@ -243,6 +281,8 @@ def generate_official(source, out, *, family, seed, namespace, purpose,
                             'float32 Arrow storage; unchanged official kernels/mixture functions'],
                 'sha256': sha256_file(out), 'realizations_sha256': sha256_file(identity_path),
                 'realization_metadata': identity_path.name}
+    if channels != 160:
+        manifest['changes'].append(f'researcher-selected C={channels} instead of source-default C=160')
     atomic_json(str(out) + '.manifest.json', manifest)
     return manifest
 
@@ -257,7 +297,7 @@ def attach_subcommands(subparsers):
     p.add_argument('--purpose', choices=['train', 'validation'], required=True)
     p.add_argument('--seed', type=int, required=True)
     p.add_argument('--num-series', type=int)
-    p.add_argument('--channels', type=int, default=160)
+    p.add_argument('--channels', type=int, choices=[20, 40, 80, 160], default=160)
     p.add_argument('--length', type=int, default=1024)
     p.add_argument('--max-kernels', type=int, default=5)
     p.add_argument('--workers', type=int, default=1,
@@ -272,6 +312,8 @@ def attach_subcommands(subparsers):
     p.add_argument('--namespace', required=True)
     p.add_argument('--purpose', choices=['train', 'validation'], required=True)
     p.add_argument('--recipe', required=True, help='JSON with exact expected_rows and explicit generation recipe')
+    p.add_argument('--channels', type=int, choices=[20, 40, 80, 160], default=160,
+                   help='All generated channels; must match both source manifests (default: 160)')
     p.add_argument('--time-step-hours', type=float, default=1.0)
     p.add_argument('--shard-rows', type=int, default=64)
     p.add_argument('--independent-drop-last', action=argparse.BooleanOptionalAction, default=True)
@@ -308,7 +350,7 @@ def run_command(args):
     if command == 'import-corpus':
         root = import_arrow(args.correlated, args.independent, args.out, origin=args.origin,
                             namespace=args.namespace, recipe=json.loads(Path(args.recipe).read_text()),
-                            purpose=args.purpose, step_hours=args.time_step_hours,
+                            purpose=args.purpose, channels=args.channels, step_hours=args.time_step_hours,
                             independent_drop_last=args.independent_drop_last,
                             shard_rows=args.shard_rows, smoke=args.smoke)
         return {'corpus': str(root), 'manifest_sha256': sha256_file(root / 'manifest.json')}

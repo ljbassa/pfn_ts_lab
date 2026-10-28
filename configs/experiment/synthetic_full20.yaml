@@ -1,0 +1,21 @@
+# A new 20-channel corpus, using all channels in both official source families.
+# The inherited protocol string is retained for checkpoint format compatibility;
+# profile_name and the stored training schema distinguish this from full160.
+includes:
+  - synthetic_full160.yaml
+profile_name: full20
+data:
+  train_corpus: assets/synthetic/timepfn20_train
+  validation_corpus: assets/synthetic/timepfn20_validation
+  channels: 20
+  independent_first_updates: 0
+run:
+  output_dir: runs/synthetic/full20_lr0.0001_a4_s0
+training:
+  grad_accum_steps: 4
+  val_every: 250
+  save_last_every: 50
+  log_every: 1
+validation:
+  channels: 20
+  num_episodes: 256

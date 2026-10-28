@@ -1,0 +1,17 @@
+# Five context/horizon pairs, using the existing 1024-frame C40 corpus.
+includes:
+  - synthetic_full40.yaml
+data:
+  length_mode: both
+  length_pairs: []
+run:
+  output_dir: runs/synthetic/full40_lengths_both_s0
+backbone:
+  task_chunk_size: 1
+training:
+  # One complete shuffled length cycle per optimizer update.
+  grad_accum_steps: 5
+  target_chunk_size: 1
+validation:
+  # Per pair: 160 episodes total, equally weighted across length pairs.
+  num_episodes: 32

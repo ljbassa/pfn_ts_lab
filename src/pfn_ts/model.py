@@ -2,7 +2,6 @@
 from __future__ import annotations
 import torch
 from torch import nn
-from torch.utils.checkpoint import checkpoint
 from .data.episodes import ForecastInputs
 from .modules.temporal import TemporalFeatureGenerator,TimeOnlyFeatureGenerator
 from .modules.normalization import context_stats
@@ -16,17 +15,40 @@ class TemporalPFN(nn.Module):
         self.variant=cfg['run']['variant']
         self.feature_generator=(TimeOnlyFeatureGenerator(cfg['module']) if self.variant=='B0'
                                 else TemporalFeatureGenerator(cfg['module']))
-        self.backbone=build_backbone(cfg['backbone'])
+        backbone_cfg=dict(cfg['backbone'])
+        if backbone_cfg['name']=='mlp': backbone_cfg.setdefault('lookback',cfg['data']['lookback'])
+        self.backbone=build_backbone(backbone_cfg)
         self.backbone.configure_policy(cfg['policy']['mode'],cfg['policy']['last_n_blocks'])
-        if self.variant=='B1':
+        self.feature_mode=cfg['policy'].get('feature_mode','trainable')
+        if self.feature_mode not in {'trainable','frozen'}:
+            raise ValueError('policy.feature_mode must be trainable or frozen')
+        if self.variant=='B1' or self.feature_mode=='frozen':
             for p in self.feature_generator.parameters(): p.requires_grad_(False)
         self.chunk=int(cfg['backbone']['task_chunk_size'])
         self.checkpoint_tasks=bool(cfg['backbone']['checkpoint_tasks'])
+        self.train(self.training)
+
+    @property
+    def chunk(self):
+        """Compatibility alias for existing diagnostics; execution lives in the backend."""
+        return self.backbone.task_chunk_size
+
+    @chunk.setter
+    def chunk(self,value):
+        self.backbone.task_chunk_size=int(value)
+
+    @property
+    def checkpoint_tasks(self):
+        return self.backbone.checkpoint_tasks
+
+    @checkpoint_tasks.setter
+    def checkpoint_tasks(self,value):
+        self.backbone.checkpoint_tasks=bool(value)
 
     def train(self,mode=True):
         super().train(mode)
         if self.cfg['policy']['mode']=='frozen': self.backbone.eval()
-        if self.variant in ['B0','B1']: self.feature_generator.eval()
+        if self.variant in ['B0','B1'] or self.feature_mode=='frozen': self.feature_generator.eval()
         return self
 
     def make_features(self,inputs):
@@ -35,33 +57,31 @@ class TemporalPFN(nn.Module):
         feats=self.feature_generator(z,inputs.t_context,inputs.t_query)
         return feats,z,stats
 
+    def predict_normalized(self,feats,z):
+        """PFN, MLP and plugins receive identical inputs and return [B,H,C]."""
+        B,_,C=z.shape;H=feats.x_query.shape[1]
+        pred=self.backbone.predict(feats.x_context,z,feats.x_query)
+        self._check_prediction(pred,(B,H,C))
+        return pred
+
+    @staticmethod
+    def _check_prediction(pred,shape):
+        if not isinstance(pred,torch.Tensor) or tuple(pred.shape)!=shape:
+            actual=tuple(pred.shape) if isinstance(pred,torch.Tensor) else type(pred).__name__
+            raise ValueError(f'Expected backbone output {shape}, got {actual}')
+        if not torch.isfinite(pred).all():
+            raise FloatingPointError('Backbone returned NaN/Inf predictions')
+
     def forward(self,inputs: ForecastInputs):
         feats,z,stats=self.make_features(inputs)
-        B,L,C=z.shape;H=inputs.t_query.shape[1]
-        ids=torch.arange(B*C,device=z.device)
-        ytasks=z.transpose(1,2).reshape(B*C,L)
-        outputs=[]
-        for start in range(0,B*C,self.chunk):
-            ix=ids[start:start+self.chunk]
-            batch_index=ix//C
-            xc=feats.x_context.index_select(0,batch_index)
-            xq=feats.x_query.index_select(0,batch_index)
-            yc=ytasks.index_select(0,ix)
-            need_grad=torch.is_grad_enabled() and (xc.requires_grad or any(p.requires_grad for p in self.backbone.parameters()))
-            if need_grad and self.checkpoint_tasks:
-                # Non-reentrant checkpoint retains the small generated X, recomputing PFN
-                # internals in backward. Chunking alone would NOT free saved activations.
-                pred=checkpoint(self.backbone,xc,yc,xq,use_reentrant=False,preserve_rng_state=True)
-            else:
-                pred=self.backbone(xc,yc,xq)
-            outputs.append(pred)
-        norm_pred=torch.cat(outputs,0).reshape(B,C,H).transpose(1,2)
-        return stats.denormalize(norm_pred)
+        return stats.denormalize(self.predict_normalized(feats,z))
 
     def optimizer_groups(self):
         new=[p for p in self.feature_generator.parameters() if p.requires_grad]
         old=[p for p in self.backbone.parameters() if p.requires_grad]
         groups=[]
-        if new: groups.append({'params':new,'lr':self.cfg['training']['lr'],'name':'new_modules'})
-        if old: groups.append({'params':old,'lr':self.cfg['policy']['pfn_lr'],'name':'backbone'})
+        if new: groups.append({'params':new,'lr':self.cfg['training']['lr'],
+                               'initial_lr':self.cfg['training']['lr'],'name':'new_modules'})
+        if old: groups.append({'params':old,'lr':self.cfg['policy']['pfn_lr'],
+                               'initial_lr':self.cfg['policy']['pfn_lr'],'name':'backbone'})
         return groups

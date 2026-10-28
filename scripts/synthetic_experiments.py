@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Canonical full160 synthetic-only entry point, with fresh temporal initialization."""
+"""Synthetic training/evaluation with selectable context and prediction lengths."""
 from pathlib import Path
 import sys
 

@@ -1,5 +1,6 @@
 from pathlib import Path
 import torch
+from ..backbones.base import ScalarBackbone
 from ..data.episodes import EpisodeDataset,collate_episodes,ForecastInputs,SeriesTable
 from .repro import atomic_json,state_digest,gradient_summary
 from .checkpoints import capture_rng,restore_rng
@@ -29,34 +30,52 @@ def preflight(model,table,cfg,outpath=None):
     device=torch.device(cfg['run']['device'])
     report={'status':'running','uses_split':'train','backbone':model.backbone.identity()}
     before=state_digest(model.backbone)
+    buffers={name:value.detach().clone() for name,value in model.backbone.named_buffers()}
+    def restore_buffers():
+        with torch.no_grad():
+            for name,value in model.backbone.named_buffers(): value.copy_(buffers[name])
     try:
         model.zero_grad(set_to_none=True);model.train()
         ds=EpisodeDataset(table,'train')
         b=collate_episodes([ds[0]]).to(device)
         pred=model(b.inputs)
         loss=((pred-b.target)/table.train_std.to(device)).square().mean()
-        if not loss.requires_grad: raise RuntimeError('Output is detached; no learning signal for new modules')
+        if not loss.requires_grad: raise RuntimeError('Output is detached; no learning signal for selected parameters')
         loss.backward()
         gs=gradient_summary(model.feature_generator)
         report['gradients']=gs
-        if not gs or not any(g['norm']>0 for g in gs.values()):
+        report['backbone_gradients']=gradient_summary(model.backbone)
+        all_gradients={**{f'features.{n}':g for n,g in gs.items()},
+                       **{f'backbone.{n}':g for n,g in report['backbone_gradients'].items()}}
+        if not any(g['norm']>0 for g in all_gradients.values()):
+            raise RuntimeError('No nonzero gradient reached selected trainable parameters')
+        strict_features=bool(gs) and isinstance(model.backbone,ScalarBackbone)
+        if strict_features and not any(g['norm']>0 for g in gs.values()):
             raise RuntimeError('No nonzero gradient reached the feature generator')
-        if any(g['present'] and not g['finite'] for g in gs.values()):
-            raise FloatingPointError('Non-finite new-module gradient')
+        if any(g['present'] and not g['finite'] for g in all_gradients.values()):
+            raise FloatingPointError('Non-finite trainable parameter gradient')
         missing=[n for n,g in gs.items() if not g['present']]
-        if missing: raise RuntimeError(f'Disconnected new parameters: {missing}')
+        if strict_features and missing: raise RuntimeError(f'Disconnected new parameters: {missing}')
+        report['unused_feature_parameters']=missing
         if cfg['policy']['mode']=='frozen' and any(p.grad is not None for p in model.backbone.parameters()):
             raise RuntimeError('Frozen backbone accumulated parameter gradients')
+        if any(p.grad is not None for p in model.feature_generator.parameters() if not p.requires_grad):
+            raise RuntimeError('Frozen feature generator accumulated parameter gradients')
         # Explicit input-gradient check independent of the feature generator.
-        xc=torch.randn(1,12,6,device=device,requires_grad=True)
-        xq=torch.randn(1,5,6,device=device,requires_grad=True)
-        yc=torch.randn(1,12,device=device)
+        features,z,_=model.make_features(b.inputs)
+        xc=features.x_context.detach().requires_grad_(True)
+        xq=features.x_query.detach().requires_grad_(True)
+        yc=z.detach()
         yhat=model.backbone(xc,yc,xq)
-        gx,gq=torch.autograd.grad(yhat.square().mean(),[xc,xq],allow_unused=True)
-        if gx is None or gq is None or not torch.isfinite(gx).all() or not torch.isfinite(gq).all():
-            raise RuntimeError('Backbone input-gradient contract failed')
-        if gx.norm()==0 or gq.norm()==0: raise RuntimeError('Zero backbone input gradient')
-        report['input_grad_norm']={'context':float(gx.norm()),'query':float(gq.norm())}
+        gx,gq=(torch.autograd.grad(yhat.square().mean(),[xc,xq],allow_unused=True)
+               if yhat.requires_grad else (None,None))
+        if any(g is not None and not torch.isfinite(g).all() for g in [gx,gq]):
+            raise RuntimeError('Non-finite backbone input gradient')
+        if isinstance(model.backbone,ScalarBackbone):
+            if gx is None or gq is None: raise RuntimeError('Backbone input-gradient contract failed')
+            if gx.norm()==0 or gq.norm()==0: raise RuntimeError('Zero backbone input gradient')
+        report['input_grad_norm']={'context':float(gx.norm()) if gx is not None else 0.,
+                                  'query':float(gq.norm()) if gq is not None else 0.}
         model.eval()
         with torch.no_grad():
             a=model(b.inputs)
@@ -71,6 +90,9 @@ def preflight(model,table,cfg,outpath=None):
             report['feature_query_prefix_max_error']=float((f1.x_query[:,:h]-f2.x_query).abs().max())
             shortpred=model(short)
             report['forecast_query_prefix_max_error']=float((a[:,:h]-shortpred).abs().max())
+        # A trainable plugin may have running statistics. The diagnostic must
+        # not consume training updates before the first optimizer step.
+        restore_buffers()
         after=state_digest(model.backbone)
         if before!=after: raise RuntimeError('Preflight changed pretrained parameters or persistent buffers')
         report.update(status='passed',train_loss=float(loss.detach()),backbone_unchanged=True,
@@ -81,6 +103,7 @@ def preflight(model,table,cfg,outpath=None):
         if outpath: atomic_json(outpath,report)
         raise
     finally:
+        restore_buffers()
         model.zero_grad(set_to_none=True);model.train(was_training);restore_rng(rng)
     if outpath: atomic_json(outpath,report)
     return report

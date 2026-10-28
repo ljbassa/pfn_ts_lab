@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# Prepare the canonical C160 banks with an explicitly selected experimental prior.
+# Prepare C20/40/80/160 banks with an explicitly selected experimental prior.
 # 0.1/5.0/1.5/3.5 are researcher choices, not verified TimePFN author defaults.
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: bash scripts/prepare_timepfn_data.sh [--check] [--workers N] [--raw-root DIRECTORY]
+Usage: bash scripts/prepare_timepfn_data.sh [--check] [--channels 20|40|80|160] [--workers N] [--raw-root DIRECTORY]
 
-Generate four complete Arrow sources, import both C160 banks, and audit them.
+Generate four complete Arrow sources, import both banks, and audit them.
   --check              Validate dependencies, source, parameters and destinations
                        without generating data or writing a corpus.
   --workers N          Number of CPU generator processes (positive integer; default: 1).
+  --channels C         Generate all channels at width 20, 40, 80 or 160 (default: 160).
   --raw-root DIRECTORY Use a new raw-output directory (relative to repository root).
-                       Default: assets/synthetic/raw/experiment_recipe_v1
+                       C160 default: assets/synthetic/raw/experiment_recipe_v1
+                       Other C: assets/synthetic/raw/experiment_recipe_full${C}_v1
   --help               Show this help.
 
 Final destinations: assets/synthetic/timepfn_train
                     assets/synthetic/timepfn_validation
+With C=20/40/80:     assets/synthetic/timepfn${C}_train
+                    assets/synthetic/timepfn${C}_validation
 Existing output files/directories are never overwritten or removed. After an
 interrupted run, preserve its files and select a new --raw-root for a retry.
 
@@ -35,15 +39,21 @@ fail() {
 
 task_repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd -- "$task_repo_root"
-task_raw_root='assets/synthetic/raw/experiment_recipe_v1'
+task_raw_root=''
 task_check_only=false
 task_workers='1'
+task_channels='160'
 while (($#)); do
   case "$1" in
     --check) task_check_only=true; shift ;;
     --workers)
       (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail '--workers needs a positive integer.'
       task_workers="$2"
+      shift 2
+      ;;
+    --channels)
+      (($# >= 2)) && [[ "$2" == 20 || "$2" == 40 || "$2" == 80 || "$2" == 160 ]] || fail '--channels must be 20, 40, 80 or 160.'
+      task_channels="$2"
       shift 2
       ;;
     --raw-root)
@@ -81,6 +91,15 @@ training_python() {
 task_source='vendor/timepfn_pinned'
 task_train='assets/synthetic/timepfn_train'
 task_validation='assets/synthetic/timepfn_validation'
+task_config='configs/experiment/synthetic_full160.yaml'
+if [[ "$task_channels" != 160 ]]; then
+  task_raw_root="${task_raw_root:-assets/synthetic/raw/experiment_recipe_full${task_channels}_v1}"
+  task_train="assets/synthetic/timepfn${task_channels}_train"
+  task_validation="assets/synthetic/timepfn${task_channels}_validation"
+  task_config="configs/experiment/synthetic_full${task_channels}.yaml"
+else
+  task_raw_root="${task_raw_root:-assets/synthetic/raw/experiment_recipe_v1}"
+fi
 
 # Validate everything before creating outputs or acquiring a missing source.
 if ! generator_python - "$task_source" "$task_raw_root" "$task_train" "$task_validation" "$task_check_only" "$task_workers" <<'PY'
@@ -100,7 +119,10 @@ import torch
 import tqdm
 import yaml
 
-from pfn_ts.synthetic.official import _load_generator, verify_source
+from pfn_ts.synthetic.official import _load_generator, verify_numerical_backend, verify_source
+
+backend = verify_numerical_backend()
+print(f'Numerical backend verified: NumPy {backend["numpy_version"]}, {backend["blas_libraries"]}')
 
 source, raw, train, val = map(Path, sys.argv[1:5])
 check_only = sys.argv[5] == 'true'
@@ -144,7 +166,8 @@ then
   fail 'Generator preflight failed. If dependencies are missing, run: conda env update -n timepfn-generator -f environment-timepfn-generator.yml'
 fi
 
-if ! training_python - <<'PY'
+if ! training_python - "$task_config" <<'PY'
+import sys
 import pyarrow
 import torch
 import yaml
@@ -152,15 +175,15 @@ from pfn_ts.synthetic.cli import build_parser
 from pfn_ts.synthetic.config import load_config, validate_config
 
 parser = build_parser()
-parser.parse_args(['check-config', '--config', 'configs/experiment/synthetic_full160.yaml'])
-validate_config(load_config('configs/experiment/synthetic_full160.yaml'))
-print('Training environment, canonical CLI and full160 config verified.')
+parser.parse_args(['check-config', '--config', sys.argv[1]])
+validate_config(load_config(sys.argv[1]))
+print(f'Training environment, canonical CLI and {sys.argv[1]} verified.')
 PY
 then
   fail 'Import environment preflight failed. Check pfn-ts; for missing PyArrow run: conda run -n pfn-ts python -m pip install "pyarrow>=18,<25"'
 fi
 
-printf 'Plan: CPU generation, workers=%s, L=1024, C=160, max-kernels=5\n' "$task_workers"
+printf 'Plan: CPU generation, workers=%s, L=1024, C=%s, max-kernels=5\n' "$task_workers" "$task_channels"
 printf 'Train: 15000 correlated / 20000 independent base GP rows\n'
 printf 'Validation: 256 correlated / 500 independent base GP rows\n'
 printf 'Raw output: %s\nFinal banks: %s and %s\n' "$task_raw_root" "$task_train" "$task_validation"
@@ -182,22 +205,22 @@ task_lmc_args=(
 printf 'Stage 1/7: generate train correlated with %s workers. This CPU task can take a long time.\n' "$task_workers"
 generator_python scripts/synthetic_experiments.py official-generate \
   --source "$task_source" --out "$task_raw_root/train_correlated.arrow" \
-  --family correlated --purpose train --num-series 15000 --channels 160 --length 1024 --max-kernels 5 --workers "$task_workers" \
+  --family correlated --purpose train --num-series 15000 --channels "$task_channels" --length 1024 --max-kernels 5 --workers "$task_workers" \
   --seed 310001 --namespace timepfn-train "${task_lmc_args[@]}"
 printf 'Stage 2/7: generate train independent with %s workers.\n' "$task_workers"
 generator_python scripts/synthetic_experiments.py official-generate \
   --source "$task_source" --out "$task_raw_root/train_independent.arrow" \
-  --family independent --purpose train --num-series 20000 --channels 160 --length 1024 --max-kernels 5 --workers "$task_workers" \
+  --family independent --purpose train --num-series 20000 --channels "$task_channels" --length 1024 --max-kernels 5 --workers "$task_workers" \
   --seed 310002 --namespace timepfn-train
 printf 'Stage 3/7: generate validation correlated with %s workers.\n' "$task_workers"
 generator_python scripts/synthetic_experiments.py official-generate \
   --source "$task_source" --out "$task_raw_root/val_correlated.arrow" \
-  --family correlated --purpose validation --num-series 256 --channels 160 --length 1024 --max-kernels 5 --workers "$task_workers" \
+  --family correlated --purpose validation --num-series 256 --channels "$task_channels" --length 1024 --max-kernels 5 --workers "$task_workers" \
   --seed 910101 --namespace timepfn-validation "${task_lmc_args[@]}"
 printf 'Stage 4/7: generate validation independent with %s workers.\n' "$task_workers"
 generator_python scripts/synthetic_experiments.py official-generate \
   --source "$task_source" --out "$task_raw_root/val_independent.arrow" \
-  --family independent --purpose validation --num-series 500 --channels 160 --length 1024 --max-kernels 5 --workers "$task_workers" \
+  --family independent --purpose validation --num-series 500 --channels "$task_channels" --length 1024 --max-kernels 5 --workers "$task_workers" \
   --seed 910102 --namespace timepfn-validation
 
 # Derive recipe metadata from completed source sidecars, including the actual
@@ -242,13 +265,13 @@ training_python scripts/synthetic_experiments.py import-corpus \
   --correlated "$task_raw_root/train_correlated.arrow" \
   --independent "$task_raw_root/train_independent.arrow" \
   --out "$task_train" --origin official_generator_regenerated \
-  --namespace timepfn-train --purpose train --recipe "$task_raw_root/train_recipe.json" --time-step-hours 1
+  --namespace timepfn-train --purpose train --recipe "$task_raw_root/train_recipe.json" --channels "$task_channels" --time-step-hours 1
 printf 'Stage 6/7: import separate validation bank.\n'
 training_python scripts/synthetic_experiments.py import-corpus \
   --correlated "$task_raw_root/val_correlated.arrow" \
   --independent "$task_raw_root/val_independent.arrow" \
   --out "$task_validation" --origin official_generator_regenerated \
-  --namespace timepfn-validation --purpose validation --recipe "$task_raw_root/val_recipe.json" --time-step-hours 1
+  --namespace timepfn-validation --purpose validation --recipe "$task_raw_root/val_recipe.json" --channels "$task_channels" --time-step-hours 1
 printf 'Stage 7/7: audit training/validation identities and inventories.\n'
 training_python scripts/synthetic_experiments.py corpus-audit \
   --train "$task_train" --val "$task_validation" --lookback 96 --horizon 96

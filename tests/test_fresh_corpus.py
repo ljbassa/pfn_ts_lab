@@ -26,15 +26,15 @@ def write_arrow(path, rows, stream=False):
 
 
 def fixture_bank(tmp_path, name, *, seed=1, purpose='train', length=192,
-                 correlated_count=3, independent_count=181):
-    """Tiny fixture stays160-channel and explicitly never claims official origin."""
+                 correlated_count=3, independent_count=181, channels=160):
+    """Tiny fixture keeps every generated channel and never claims official origin."""
     tmp_path = Path(tmp_path)
     rng = np.random.default_rng(seed)
     cp, ip = tmp_path / f'{name}_c.arrow', tmp_path / f'{name}_i.arrow'
-    write_arrow(cp, (rng.normal(size=(160, length)).astype(np.float32) for _ in range(correlated_count)))
+    write_arrow(cp, (rng.normal(size=(channels, length)).astype(np.float32) for _ in range(correlated_count)))
     write_arrow(ip, (rng.normal(size=length).astype(np.float32) for _ in range(independent_count)), stream=True)
     out = import_arrow([cp], [ip], tmp_path / name, origin='test_fixture', namespace=f'fixture:{name}',
-                       purpose=purpose, recipe={'test_fixture': True}, length=length, channels=160,
+                       purpose=purpose, recipe={'test_fixture': True}, length=length, channels=channels,
                        smoke=True, shard_rows=7)
     return CorpusBank(out, allow_smoke=True)
 
@@ -68,6 +68,26 @@ def test_full_import_rejects_caps_partial_families_and_inspired_pilot(tmp_path):
         import_arrow([], [], tmp_path / 'pilot', origin='inspired_pilot', namespace='x', recipe={}, smoke=True)
     with pytest.raises(ValueError, match='correlated and independent'):
         import_arrow([], [], tmp_path / 'missing', origin='test_fixture', namespace='x', recipe={}, smoke=True)
+
+
+@pytest.mark.parametrize('channels', [20, 40, 80])
+def test_generated_channels_are_preserved_with_complete_independent_groups(tmp_path, channels):
+    name = f'c{channels}'
+    bank = fixture_bank(tmp_path, name, channels=channels, independent_count=channels + 41)
+    assert bank.channels == channels
+    assert bank.family_inventory['independent'] == {
+        'rows': channels + 41, 'used_base_rows': channels + 40, 'trajectories': 3}
+    for group in range(3):
+        trajectory = bank.trajectory('independent', group)
+        assert trajectory.shape == (192, channels)
+        for channel in range(channels):
+            np.testing.assert_array_equal(trajectory[:, channel], bank._row('independent', group * 20 + channel))
+    batch = bank.batch([{'family': 'correlated', 'trajectory': 0, 'start': 0}], 96, 96)
+    assert batch.inputs.z_context.shape == batch.target.shape == (1, 96, channels)
+    # Channel width does not grant permission to relabel reduced row counts.
+    with pytest.raises(ValueError, match='Reduced-row regeneration'):
+        import_arrow([tmp_path / f'{name}_c.arrow'], [tmp_path / f'{name}_i.arrow'], tmp_path / 'false_full',
+                     origin='official_generator_regenerated', namespace='x', recipe={}, channels=channels, length=192)
 
 
 def test_disjoint_base_gps_shared_latents_and_fixed_validation(tmp_path):

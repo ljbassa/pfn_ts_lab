@@ -14,6 +14,17 @@ def merge(base: dict, update: dict) -> dict:
     return out
 
 
+def with_defaults(config: dict) -> dict:
+    """Normalize optional additions when reading both old and new run configs."""
+    cfg=deepcopy(config)
+    cfg.get('policy',{}).setdefault('feature_mode','trainable')
+    backbone=cfg.get('backbone',{})
+    for key,value in {'output_mode':'multi_output','mlp_hidden_dims':[64,64],
+                      'mlp_dropout':0.0}.items():
+        backbone.setdefault(key,value)
+    return cfg
+
+
 def load_config(path: str | Path, overrides: list[str] | None = None, _stack: tuple = ()) -> dict:
     path = Path(path).resolve()
     if path in _stack:
@@ -26,6 +37,10 @@ def load_config(path: str | Path, overrides: list[str] | None = None, _stack: tu
     for rel in own.pop('includes', []):
         cfg = merge(cfg, load_config(path.parent / rel, _stack=_stack + (path,)))
     cfg = merge(cfg, own)
+    if not _stack:
+        # Defaults keep historical config files valid and make the new settings
+        # available to strict key=value overrides without changing old YAMLs.
+        cfg=with_defaults(cfg)
     for item in overrides or []:
         key, sep, text = item.partition('=')
         if not sep:
@@ -57,6 +72,18 @@ def validate(c: dict) -> None:
         raise ValueError('No train episode fits in the train split')
     if c['policy']['mode'] not in ['frozen', 'head', 'last_blocks', 'full']:
         raise ValueError('Unknown adaptation policy')
+    if c['policy'].get('feature_mode','trainable') not in ['trainable','frozen']:
+        raise ValueError('policy.feature_mode must be trainable or frozen')
+    if c['backbone'].get('output_mode','multi_output') not in ['multi_output','scalar']:
+        raise ValueError('backbone.output_mode must be multi_output or scalar')
+    if c['policy']['mode']=='last_blocks' and c['policy']['last_n_blocks']<1:
+        raise ValueError('last_n_blocks must be positive')
+    if c['backbone']['name']=='mlp':
+        widths=c['backbone'].get('mlp_hidden_dims',[64,64])
+        if not isinstance(widths,list) or any(isinstance(w,bool) or not isinstance(w,int) or w<1 for w in widths):
+            raise ValueError('backbone.mlp_hidden_dims must be a list of positive integers (or [])')
+        if not 0<=c['backbone'].get('mlp_dropout',0.0)<1:
+            raise ValueError('backbone.mlp_dropout must be in [0,1)')
     if c['run']['variant'] not in ['B0', 'B1', 'B2']:
         raise ValueError('variant must be B0, B1 or B2')
     if c['run']['variant'] in ['B0','B1'] and c['policy']['mode'] != 'frozen':

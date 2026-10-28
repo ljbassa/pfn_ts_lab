@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip('pyarrow')
 from pfn_ts.synthetic import official
-from pfn_ts.synthetic.corpus import PINNED_SOURCE_DIGESTS, _target_rows
+from pfn_ts.synthetic.corpus import PINNED_SOURCE_DIGESTS, CorpusBank, _target_rows
 
 
 @pytest.fixture
@@ -86,6 +86,35 @@ def test_spawn_workers_preserve_serial_values_order_and_latent_identity(
             word << (32 * i) for i, word in enumerate(row['numpy_seed_words']))
     for key in ('sha256', 'realizations_sha256', 'recipe', 'rng_recipe'):
         assert manifests[0][key] == manifests[1][key]
+
+
+@pytest.mark.parametrize('channels', [20, 40, 80])
+def test_generated_width_survives_cli_import_without_smoke(tmp_path, fixture_source, channels):
+    """Mocked official functions exercise provenance and production validation import."""
+    namespace = f'mocked-c{channels}-validation'
+    paths = {}
+    for family, count in [('correlated', 2), ('independent', channels + 21)]:
+        paths[family] = tmp_path / f'c{channels}_{family}.arrow'
+        manifest = official.generate_official(
+            fixture_source, paths[family], family=family, seed=123, namespace=namespace,
+            purpose='validation', channels=channels, num_series=count, dirichlet_min=0.1,
+            dirichlet_max=5.0, weibull_shape=1.5, weibull_scale=3.5)
+        assert manifest['recipe']['channels'] == channels
+        assert f'researcher-selected C={channels}' in manifest['changes'][-1]
+        assert next(_target_rows(paths[family])).size == 1024 * (channels if family == 'correlated' else 1)
+    recipe = tmp_path / 'recipe.json'
+    recipe.write_text(json.dumps({'expected_rows': {'correlated': 2, 'independent': channels + 21}}))
+    parser = argparse.ArgumentParser()
+    official.attach_subcommands(parser.add_subparsers(dest='command', required=True))
+    args = parser.parse_args([
+        'import-corpus', '--correlated', str(paths['correlated']), '--independent', str(paths['independent']),
+        '--out', str(tmp_path / f'bank{channels}'), '--origin', 'official_generator_regenerated',
+        '--namespace', namespace, '--purpose', 'validation', '--recipe', str(recipe), '--channels', str(channels)])
+    result = official.run_command(args)
+    bank = CorpusBank(result['corpus'])
+    assert bank.channels == channels and bank.manifest['usage_profile'] == 'validation'
+    assert bank.trajectory('correlated', 0).shape == (1024, channels)
+    assert bank.family_inventory['independent']['trajectories'] == 2
 
 
 def test_parallel_submission_window_is_bounded_and_results_stay_ordered(monkeypatch):

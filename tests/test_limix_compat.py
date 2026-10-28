@@ -1,5 +1,6 @@
 """Exercise both official loader/forward contracts without downloading LimiX."""
 import importlib
+import json
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -8,6 +9,9 @@ import torch
 from torch import nn
 
 from pfn_ts.backbones import limix
+from pfn_ts.backbones.base import MultiOutputBackbone
+from pfn_ts.backbones.registry import build_backbone
+from pfn_ts.engine.repro import python_source_digest, sha256_file
 
 
 @pytest.fixture
@@ -177,7 +181,7 @@ def test_regression_contract_preserves_gradients_and_masks_query_labels(official
     xq = torch.arange(12, dtype=torch.float32).reshape(2, 2, 3).requires_grad_()
     yc = torch.arange(8, dtype=torch.float32).reshape(2, 4)
 
-    prediction = model(xc, yc, xq)
+    prediction = model.forward_scalar(xc, yc, xq)
     expected = fixture.core.reg_y_decoder(xq + xc.mean(1, keepdim=True)).squeeze(-1)
     assert prediction.shape == (2, 2)
     torch.testing.assert_close(prediction, expected)
@@ -194,4 +198,43 @@ def test_regression_contract_preserves_gradients_and_masks_query_labels(official
     torch.testing.assert_close(call["y"][:, :4], yc)
     assert torch.isnan(call["y"][:, 4:]).all()
     with torch.no_grad():
-        torch.testing.assert_close(model(xc, yc, xq), prediction)
+        torch.testing.assert_close(model.forward_scalar(xc, yc, xq), prediction)
+
+
+def test_limix_factory_public_contract_groups_scalar_tasks_and_preserves_state_names(official_api):
+    fixture=official_api
+    fixture.source.mkdir()
+    manifest=fixture.checkpoint.parent/'manifest.json'
+    manifest.write_text(json.dumps({
+        'source_root':str(fixture.source),'checkpoint_path':str(fixture.checkpoint),
+        'source_sha256':python_source_digest(fixture.source),
+        'checkpoint_sha256':sha256_file(fixture.checkpoint),'code_revision':'cpu-fixture',
+    }))
+    model=build_backbone({'name':'limix','manifest':str(manifest),'task_chunk_size':2})
+    model.configure_policy('frozen')
+    assert isinstance(model,MultiOutputBackbone)
+    xc=torch.arange(24,dtype=torch.float32).reshape(2,4,3).requires_grad_()
+    yc=torch.arange(24,dtype=torch.float32).reshape(2,4,3)
+    xq=torch.arange(12,dtype=torch.float32).reshape(2,2,3).requires_grad_()
+    calls=[]
+    hook=fixture.core.register_forward_hook(lambda _,__,out: calls.append(dict(fixture.core.last_call)))
+    try:
+        prediction=model(xc,yc,xq)
+    finally:
+        hook.remove()
+    expected=fixture.core.reg_y_decoder(xq+xc.mean(1,keepdim=True)).expand(-1,-1,3)
+    assert prediction.shape==(2,2,3)
+    torch.testing.assert_close(prediction,expected)
+    assert len(calls)==3
+    torch.testing.assert_close(torch.cat([call['y'][:,:4] for call in calls]),
+                               yc.transpose(1,2).reshape(6,4))
+    assert all(torch.isnan(call['y'][:,4:]).all() for call in calls)
+    actual_grad=torch.autograd.grad(prediction.sum(),[xc,xq])
+    expected_grad=torch.autograd.grad(expected.sum(),[xc,xq])
+    for actual,reference in zip(actual_grad,expected_grad):
+        torch.testing.assert_close(actual,reference)
+    # An adapter layer must not insert a new prefix into saved PFN parameter names.
+    assert set(model.state_dict())=={f'core.{key}' for key in fixture.state_dict}
+    model.load_state_dict({f'core.{key}':value for key,value in fixture.state_dict.items()},strict=True)
+    with pytest.raises(ValueError,match=r'yc\[B,L,C\]'):
+        model(xc,yc[...,0],xq)

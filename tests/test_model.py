@@ -62,7 +62,7 @@ def test_target_batch_order(cfg):
     for b in range(2):
         row=[]
         for j in range(3):
-            p=m.backbone(f.x_context[b:b+1],z[b:b+1,:,j],f.x_query[b:b+1])
+            p=m.backbone.forward_scalar(f.x_context[b:b+1],z[b:b+1,:,j],f.x_query[b:b+1])
             row.append(p[0]*s.std[b,0,j]+s.mean[b,0,j])
         manual.append(torch.stack(row,-1))
     torch.testing.assert_close(full,torch.stack(manual),atol=1e-4,rtol=1e-4)

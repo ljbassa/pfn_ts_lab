@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import json
 import math
 import yaml
 
 from ..config import merge
+from .lengths import resolve_length_pairs
 
 PROTOCOL = 'pfn-ts-synthetic-fresh-full160-v1'
 
@@ -15,7 +17,9 @@ def _read(path, stack=()):
     path = Path(path).resolve()
     if path in stack:
         raise ValueError(f'Circular YAML include: {stack + (path,)}')
-    own = yaml.safe_load(path.read_text()) or {}
+    # Saved run configs are JSON; YAML 1.1 treats JSON's 1e-05 as a string.
+    text = path.read_text()
+    own = (json.loads(text) if path.suffix.lower() == '.json' else yaml.safe_load(text)) or {}
     if not isinstance(own, dict):
         raise ValueError(f'Expected YAML mapping: {path}')
     result = {}
@@ -43,8 +47,17 @@ def apply_overrides(config, overrides=()):
 
 
 def normalize_config(config):
-    """Only the old `updates` alias is accepted; epochs have no fresh meaning."""
+    """Fill backward-compatible defaults before applying strict CLI overrides."""
     config = deepcopy(config)
+    data = config.setdefault('data', {})
+    data.setdefault('channel_mix', [])
+    data.setdefault('length_mode', 'fixed')
+    data.setdefault('length_pairs', [])
+    config.setdefault('policy', {}).setdefault('feature_mode', 'trainable')
+    backbone = config.setdefault('backbone', {})
+    for key, value in dict(mlp_hidden_dims=[64, 64], mlp_dropout=0.0,
+                           output_mode='multi_output').items():
+        backbone.setdefault(key, value)
     training = config['training']
     if 'epochs' in training or 'steps_per_epoch' in training:
         raise ValueError('Fresh training uses optimizer max_updates; remove epoch/steps_per_epoch keys')
@@ -53,11 +66,16 @@ def normalize_config(config):
         if 'max_updates' in training and training['max_updates'] != old:
             raise ValueError('updates and max_updates disagree')
         training['max_updates'] = old
+    scheduler = training.setdefault('scheduler', {'name': 'none'})
+    if not isinstance(scheduler, dict):
+        raise ValueError('training.scheduler must be a mapping')
+    for key, value in dict(name='none', start_update=0, end_update=None, min_lr=0.0).items():
+        scheduler.setdefault(key, value)
     return config
 
 
 def load_config(path, overrides=None):
-    result = normalize_config(apply_overrides(_read(path), overrides or ()))
+    result = normalize_config(apply_overrides(normalize_config(_read(path)), overrides or ()))
     validate_config(result)
     return result
 
@@ -69,20 +87,57 @@ def validate_config(config):
     if config.get('protocol') != PROTOCOL:
         raise ValueError('Not the fresh synthetic protocol')
     if any(config.get(key) for key in ['parent', 'init_from', 'init-from']):
-        raise ValueError('Fresh training accepts no parent/init-from checkpoint')
+        raise ValueError('Pass checkpoint initialization through --init-from, not YAML parent/init_from')
     d, t, v = config['data'], config['training'], config['validation']
+    for key in ['lookback', 'horizon', 'channels']:
+        if type(d[key]) is not int or d[key] < 1:
+            raise ValueError(f'data.{key} must be a positive integer')
+    length_pairs = resolve_length_pairs(d)
+    variable_lengths = d.get('length_mode', 'fixed') != 'fixed'
     if any(key in d for key in ['csv_path', 'columns', 'train_end', 'val_end', 'test_end']):
         raise ValueError('Synthetic training and real evaluation schemas must remain separate')
-    if config['policy']['mode'] != 'frozen':
-        raise ValueError('Fresh protocol freezes the raw pretrained PFN')
+    policy = config['policy']
+    if policy['mode'] not in ['frozen', 'head', 'last_blocks', 'full']:
+        raise ValueError('policy.mode must be frozen, head, last_blocks or full')
+    if policy.get('feature_mode', 'trainable') not in ['trainable', 'frozen']:
+        raise ValueError('policy.feature_mode must be trainable or frozen')
+    if policy.get('feature_mode', 'trainable') == 'frozen' and policy['mode'] == 'frozen':
+        raise ValueError('No trainable model parameters: features and backbone are both frozen')
+    if not math.isfinite(policy['pfn_lr']) or policy['pfn_lr'] <= 0:
+        raise ValueError('policy.pfn_lr must be finite and positive')
+    if policy['mode'] == 'last_blocks' and (type(policy['last_n_blocks']) is not int or
+                                            policy['last_n_blocks'] < 1):
+        raise ValueError('policy.last_n_blocks must be a positive integer')
     if config['run']['variant'] != 'B2':
-        raise ValueError('Fresh training initializes and trains the B2 feature generator')
+        raise ValueError('Synthetic training uses the B2 feature-generator architecture')
     profile = config.get('profile_name', 'full160')
-    if profile == 'full160':
-        if (d['lookback'], d['horizon'], d['channels']) != (96, 96, 160):
-            raise ValueError('Full profile requires L=96, H=96, C=160')
+    channel_mix = d.get('channel_mix', [])
+    if not isinstance(channel_mix, list):
+        raise ValueError('data.channel_mix must be a list')
+    if channel_mix:
+        if (len(channel_mix) < 2 or any(type(c) is not int or not 1 <= c <= d['channels'] for c in channel_mix)
+                or len(set(channel_mix)) != len(channel_mix)):
+            raise ValueError('channel_mix requires distinct positive channel counts within the source corpus')
+        if profile not in ('mixed_channels', 'debug_smoke'):
+            raise ValueError('Channel subsets require the explicit mixed_channels profile')
+        if t['grad_accum_steps'] % len(channel_mix):
+            raise ValueError('Mixed training requires grad_accum_steps to be a multiple of len(channel_mix)')
+    full_profiles = {f'full{channels}': channels for channels in (20, 40, 80, 160)}
+    if profile in full_profiles:
+        channels = full_profiles[profile]
+        if (d['channels'] != channels or
+                (not variable_lengths and (d['lookback'], d['horizon']) != (96, 96))):
+            raise ValueError(f'{profile} profile requires C={channels} and L=96, H=96 '
+                             'unless an explicit nonfixed data.length_mode is selected')
         if config['module']['features_per_variable'] != 4 or len(config['module']['periods_hours']) != 4:
-            raise ValueError('Full profile requires p=4 and d_psi=9 (P_train=649)')
+            raise ValueError(f'Full profile requires p=4 and d_psi=9 (P_train={9 + 4 * channels})')
+    elif profile == 'mixed_channels':
+        if (not channel_mix or d['channels'] != 160 or
+                (not variable_lengths and (d['lookback'], d['horizon']) != (96, 96))):
+            raise ValueError('mixed_channels requires a C160 source and explicit channel_mix; '
+                             'L=96/H=96 unless an explicit nonfixed data.length_mode is selected')
+        if config['module']['features_per_variable'] != 4 or len(config['module']['periods_hours']) != 4:
+            raise ValueError('mixed_channels uses p=4 and d_psi=9 for frontend transfer')
     elif profile != 'debug_smoke' or not config.get('debug_smoke', False):
         raise ValueError('Any reduced fixture must be explicitly labeled debug_smoke')
     if not d.get('train_corpus'):
@@ -90,14 +145,12 @@ def validate_config(config):
     if config['backbone']['task_chunk_size'] < 1:
         raise ValueError('backbone.task_chunk_size must be positive')
     if (config['backbone']['name'] == 'limix' and
-            config['backbone']['task_chunk_size'] > d['lookback']):
+            config['backbone']['task_chunk_size'] > min(context for context, _ in length_pairs)):
         raise ValueError('Conservative native LimiX validation guard: backbone.task_chunk_size '
-                         'must not exceed lookback; legacy label masks use the task-batch axis')
+                         'must not exceed the minimum active context length; '
+                         'legacy label masks use the task-batch axis')
     if d.get('max_series') is not None or d.get('max_channels') is not None:
         raise ValueError('Fresh profile prohibits corpus caps and channel subsampling')
-    for key in ['lookback', 'horizon', 'channels']:
-        if not isinstance(d[key], int) or d[key] < 1:
-            raise ValueError(f'data.{key} must be a positive integer')
     stride = d['crop_stride']
     strides = stride.values() if isinstance(stride, dict) else [stride]
     if isinstance(stride, dict) and set(stride) != {'correlated', 'independent'}:
@@ -114,11 +167,19 @@ def validate_config(config):
             raise ValueError(f'training.{key} must be a positive integer')
     if t.get('precision', 'fp32') != 'fp32':
         raise ValueError('This protocol currently supports validated FP32 only')
-    if t.get('scheduler', {}).get('name', 'none') != 'none':
-        raise ValueError('No LR scheduler is implemented; resume never resets one silently')
     for key in ['lr', 'clip_grad_norm']:
         if not math.isfinite(t[key]) or t[key] <= 0:
             raise ValueError(f'training.{key} must be finite and positive')
+    scheduler = t.get('scheduler', {'name': 'none'})
+    if not isinstance(scheduler, dict) or scheduler.get('name', 'none') not in ('none', 'cosine'):
+        raise ValueError('training.scheduler.name must be none or cosine')
+    if scheduler.get('name') == 'cosine':
+        start, end, minimum = (scheduler.get(key) for key in ('start_update', 'end_update', 'min_lr'))
+        if type(start) is not int or type(end) is not int or start < 0 or end <= start:
+            raise ValueError('Cosine requires 0 <= start_update < end_update')
+        if (not isinstance(minimum, (int, float)) or not math.isfinite(minimum) or
+                not 0 <= minimum <= t['lr']):
+            raise ValueError('Cosine min_lr must be finite and between 0 and training.lr')
     if not math.isfinite(t['weight_decay']) or t['weight_decay'] < 0:
         raise ValueError('weight_decay must be finite and nonnegative')
     es = t['early_stopping']

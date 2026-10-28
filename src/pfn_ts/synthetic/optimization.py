@@ -1,8 +1,9 @@
-"""Exact full-target gradients with one retained temporal-generator graph.
+"""Exact full-target gradients for independently adaptable front/back modules.
 
 This module is exclusive to the fresh synthetic protocol.  A target chunk always
 sees the entire common X; chunks partition scalar regression tasks, never input
-channels.  Frozen PFN parameters still permit differentiation with respect to X.
+channels.  Frozen PFN parameters still permit differentiation with respect to X;
+trainable PFN parameters accumulate their own gradients in the same chunk pass.
 The caller owns zero_grad, gradient accumulation, clipping and optimizer.step.
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor
 
+from ..backbones.base import ScalarBackbone
 from ..data.episodes import EpisodeBatch, ForecastInputs
 from ..engine.repro import gradient_summary, state_digest
 
@@ -21,10 +23,8 @@ from ..engine.repro import gradient_summary, state_digest
 def _check_training_contract(model, batch: EpisodeBatch) -> tuple[int, int, int]:
     if not torch.is_grad_enabled():
         raise RuntimeError('Full-target backward requires autograd, not no_grad/inference_mode')
-    if any(parameter.requires_grad for parameter in model.backbone.parameters()):
-        raise ValueError('Fresh full-target VJP requires a frozen pretrained PFN')
-    if not any(parameter.requires_grad for parameter in model.feature_generator.parameters()):
-        raise ValueError('Fresh full-target VJP requires trainable temporal modules')
+    if not any(parameter.requires_grad for parameter in model.parameters()):
+        raise ValueError('Full-target backward requires at least one trainable model parameter')
     context = batch.inputs.z_context
     if context.ndim != 3:
         raise ValueError('Expected observed context [B,L,C]')
@@ -37,24 +37,72 @@ def _check_training_contract(model, batch: EpisodeBatch) -> tuple[int, int, int]
     return b, h, c
 
 
-def _target_tables(batch, normalized_context, stats):
+def _target_truth(batch, stats):
     # Statistics are exclusively from the observed context.  Future values never
     # enter feature generation, PFN context labels, or the query prediction path.
-    b, l, c = normalized_context.shape
-    labels = normalized_context.detach().transpose(1, 2).reshape(b * c, l)
+    b, _, c = batch.target.shape
     truth = stats.normalize(batch.target.detach()).detach().transpose(1, 2).reshape(b * c, -1)
-    return labels, truth
+    return truth
 
 
-def _check_native_task_batch(model, task_batch: int, lookback: int) -> None:
-    # The legacy official core writes y['data'][eval_pos:] along the batch
-    # dimension.  Its adapter already inserts NaN query labels correctly, so
-    # task batches <=L preserve every observed label.  Refuse unsafe sizes in
-    # this new path rather than patching a core used by running experiments.
-    if getattr(model.backbone, '_regression_task_type', None) == 'reg' and task_batch > lookback:
-        raise ValueError('Legacy native LimiX masks labels along the task-batch axis: '
-                         'target_chunk_size must not exceed observed lookback. '
-                         'Use smaller target chunks; all channels/features/targets remain included.')
+def _gradient_reports(model, *, strict_temporal: bool) -> tuple[dict, dict]:
+    modules = gradient_summary(model.feature_generator)
+    backbone = gradient_summary(model.backbone)
+    if strict_temporal and any(not entry['present'] for entry in modules.values()):
+        raise FloatingPointError('Missing/non-finite trainable temporal-module gradient')
+    entries = [*modules.values(), *backbone.values()]
+    if not any(entry['present'] for entry in entries):
+        raise RuntimeError('The prediction has no gradient path to any trainable model parameter')
+    # Native PFNs may contain a classification head unused for regression, and
+    # arbitrary multi-output modules may use only some generated inputs.  Absent
+    # gradients are reported, while every gradient that exists must be finite.
+    if any(entry['present'] and not entry['finite'] for entry in entries):
+        raise FloatingPointError('Non-finite trainable model gradient')
+    return modules, backbone
+
+
+def _gradient_norm(value) -> float:
+    return float(value.norm()) if value is not None else 0.0
+
+
+def _multi_output_backward(model, batch, features, normalized_context, stats, *,
+                           target_chunk_size: int, loss_divisor: float) -> tuple[float, dict]:
+    b, h, c = batch.target.shape
+    originals = (features.x_context, features.x_query)
+    for value in originals:
+        if value.requires_grad:
+            value.retain_grad()
+    prediction = model.predict_normalized(features, normalized_context.detach())
+    if prediction.shape != batch.target.shape:
+        raise RuntimeError('Multi-output backend must return normalized predictions [B,H,C]')
+    truth = stats.normalize(batch.target.detach()).detach()
+    loss = (prediction - truth).square().mean()
+    if not torch.isfinite(loss):
+        raise FloatingPointError('Non-finite multi-output full-target loss')
+    if not loss.requires_grad:
+        raise RuntimeError('The prediction has no gradient path to any trainable model parameter')
+    (loss / loss_divisor).backward()
+    modules, backbone = _gradient_reports(model, strict_temporal=False)
+    input_gradients = tuple(value.grad if value.requires_grad else None for value in originals)
+    if any(value is not None and not torch.isfinite(value).all() for value in input_gradients):
+        raise FloatingPointError('Non-finite common-X gradients')
+    return float(loss.detach()), {
+        'objective': 'context_normalized_mse', 'loss_divisor': float(loss_divisor),
+        'batch_size': b, 'horizon': h, 'channels': c,
+        'feature_count': int(features.x_context.shape[-1]),
+        'target_chunk_size': int(target_chunk_size), 'target_chunks': 1,
+        'target_chunking_applied': False, 'output_mode': 'multi_output',
+        'scalar_task_core': False,
+        'target_tasks': b * c, 'target_elements': b * h * c,
+        'targets_per_episode': c, 'target_coverage': f'{c}/{c}',
+        'input_grad_norm': {'context': _gradient_norm(input_gradients[0]),
+                            'query': _gradient_norm(input_gradients[1])},
+        'input_grad_finite': True, 'module_gradients': modules,
+        'backbone_gradients': backbone,
+        'backbone_parameter_gradients_absent': all(p.grad is None for p in model.backbone.parameters()),
+        'execution': 'single multi-output forward/backward over all channels',
+        'debug_only': bool(model.backbone.debug_only),
+    }
 
 
 def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
@@ -66,33 +114,40 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
     With unequal microbatch sizes, set divisor=total_elements/microbatch_elements;
     equal-size microbatches use divisor=grad_accum_steps.  No optimizer step occurs.
 
-    PFN graphs are released after each chunk backward.  Only the feature-generator
-    graph and two X-gradient buffers survive until the final generator VJP.
+    Scalar PFN graphs are released after each chunk backward.  Only the feature-
+    generator graph and two X-gradient buffers survive until its final VJP, when
+    the front is trainable.  Other modules use a single full backward.  Both expose
+    the same multi-output prediction contract; scalar task calls stay in the backend.
     """
     b, h, c = _check_training_contract(model, batch)
     if isinstance(target_chunk_size, bool) or int(target_chunk_size) != target_chunk_size or target_chunk_size < 1:
         raise ValueError('target_chunk_size must be a positive integer')
     if not math.isfinite(loss_divisor) or loss_divisor <= 0:
         raise ValueError('loss_divisor must be positive and finite')
-    _check_native_task_batch(model, min(b * c, int(target_chunk_size)), batch.inputs.z_context.shape[1])
+    scalar_tasks = isinstance(model.backbone, ScalarBackbone)
+    if scalar_tasks:
+        model.backbone.check_task_batch(min(b * c, int(target_chunk_size)),
+                                       batch.inputs.z_context.shape[1])
     features, normalized_context, stats = model.make_features(batch.inputs)
+    if not scalar_tasks:
+        return _multi_output_backward(model, batch, features, normalized_context, stats,
+                                      target_chunk_size=target_chunk_size, loss_divisor=loss_divisor)
     originals = (features.x_context, features.x_query)
-    if not all(value.requires_grad for value in originals):
+    train_features = any(parameter.requires_grad for parameter in model.feature_generator.parameters())
+    if train_features and not all(value.requires_grad for value in originals):
         raise RuntimeError('Temporal Xc/Xq detached before the two-stage VJP')
-    leaves = tuple(value.detach().requires_grad_(True) for value in originals)
-    context_labels, target_truth = _target_tables(batch, normalized_context, stats)
+    leaves = tuple(value.detach().requires_grad_(train_features) for value in originals)
+    target_truth = _target_truth(batch, stats)
     denominator = b * h * c
     squared_error_sum = batch.target.new_zeros(())
     task_count = b * c
     chunks = 0
-    for start in range(0, task_count, int(target_chunk_size)):
-        stop = min(task_count, start + int(target_chunk_size))
-        task_ids = torch.arange(start, stop, device=normalized_context.device)
-        episode_ids = torch.div(task_ids, c, rounding_mode='floor')
-        # Every target task keeps P=d_psi+C*p input features, including C=160.
-        xc = leaves[0].index_select(0, episode_ids)
-        xq = leaves[1].index_select(0, episode_ids)
-        prediction = model.backbone(xc, context_labels[start:stop], xq)
+    # The backbone receives the same full 3D inputs as an ordinary forward and
+    # owns scalar task packing/calls.  Backward per yielded chunk frees its PFN
+    # graph before the next chunk; every task retains all P=d_psi+C*p features.
+    for start, stop, prediction in model.backbone.iter_task_predictions(
+            leaves[0], normalized_context.detach(), leaves[1],
+            task_chunk_size=int(target_chunk_size), checkpoint_tasks=False):
         if prediction.shape != target_truth[start:stop].shape:
             raise RuntimeError('Scalar PFN output shape violates target-task contract')
         chunk_sum = (prediction - target_truth[start:stop]).square().sum()
@@ -101,33 +156,36 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
         squared_error_sum.add_(chunk_sum.detach())
         (chunk_sum / (denominator * loss_divisor)).backward()
         # Do not collect predictions or losses with live PFN activation graphs.
-        del prediction, chunk_sum, xc, xq, task_ids, episode_ids
+        del prediction, chunk_sum
         chunks += 1
-    if any(leaf.grad is None for leaf in leaves):
-        raise RuntimeError('Frozen PFN blocked the required Xc/Xq input gradient')
     input_gradients = tuple(leaf.grad for leaf in leaves)
-    if not all(torch.isfinite(value).all() for value in input_gradients):
-        raise FloatingPointError('Non-finite common-X gradients')
-    torch.autograd.backward(originals, input_gradients)
-    modules = gradient_summary(model.feature_generator)
-    if any(not entry['present'] or not entry['finite'] for entry in modules.values()):
-        raise FloatingPointError('Missing/non-finite trainable temporal-module gradient')
+    if train_features:
+        if any(value is None for value in input_gradients):
+            raise RuntimeError('Scalar PFN blocked the required Xc/Xq input gradient')
+        if not all(torch.isfinite(value).all() for value in input_gradients):
+            raise FloatingPointError('Non-finite common-X gradients')
+        torch.autograd.backward(originals, input_gradients)
+    modules, backbone = _gradient_reports(model, strict_temporal=True)
     return float(squared_error_sum / denominator), {
         'objective': 'context_normalized_mse',
         'loss_divisor': float(loss_divisor),
         'batch_size': b, 'horizon': h, 'channels': c,
         'feature_count': int(originals[0].shape[-1]),
         'target_chunk_size': int(target_chunk_size), 'target_chunks': chunks,
+        'target_chunking_applied': True, 'output_mode': 'multi_output',
+        'scalar_task_core': True,
         'target_tasks': task_count, 'target_elements': denominator,
         'targets_per_episode': c, 'target_coverage': f'{c}/{c}',
         'input_grad_norm': {
-            'context': float(input_gradients[0].norm()),
-            'query': float(input_gradients[1].norm()),
+            'context': _gradient_norm(input_gradients[0]),
+            'query': _gradient_norm(input_gradients[1]),
         },
         'input_grad_finite': True,
         'module_gradients': modules,
+        'backbone_gradients': backbone,
         'backbone_parameter_gradients_absent': all(p.grad is None for p in model.backbone.parameters()),
-        'execution': 'two-stage VJP; generator once; PFN graph released per target chunk',
+        'execution': ('two-stage VJP; generator once; PFN graph released per target chunk'
+                      if train_features else 'frozen generator; PFN backward per target chunk'),
         'debug_only': bool(model.backbone.debug_only),
     }
 
@@ -135,12 +193,18 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
 def monolithic_full_loss(model, batch: EpisodeBatch) -> Tensor:
     """Small-fixture reference; retains the full PFN graph and is not a trainer."""
     b, _, c = _check_training_contract(model, batch)
-    _check_native_task_batch(model, b * c, batch.inputs.z_context.shape[1])
+    scalar_tasks = isinstance(model.backbone, ScalarBackbone)
+    if scalar_tasks:
+        model.backbone.check_task_batch(b * c, batch.inputs.z_context.shape[1])
     features, normalized_context, stats = model.make_features(batch.inputs)
-    labels, truth = _target_tables(batch, normalized_context, stats)
-    episode_ids = torch.arange(b, device=normalized_context.device).repeat_interleave(c)
-    prediction = model.backbone(features.x_context.index_select(0, episode_ids),
-                                labels, features.x_query.index_select(0, episode_ids))
+    if not scalar_tasks:
+        prediction = model.predict_normalized(features, normalized_context.detach())
+        truth = stats.normalize(batch.target.detach()).detach()
+        return (prediction - truth).square().mean()
+    truth = _target_truth(batch, stats)
+    prediction = torch.cat([prediction for _, _, prediction in model.backbone.iter_task_predictions(
+        features.x_context, normalized_context.detach(), features.x_query,
+        task_chunk_size=b * c, checkpoint_tasks=False)], dim=0)
     return (prediction - truth).square().mean()
 
 
@@ -155,6 +219,10 @@ def audit_target_chunk_invariance(model, inputs: ForecastInputs, *,
     [feature_groups, embedding_dim/4] matrix, independent of target batch size.
     This audit verifies actual outputs rather than assuming that property.
     """
+    if not isinstance(model.backbone, ScalarBackbone):
+        return {'status': 'not_applicable', 'chunk_sizes': [],
+                'reason': 'Backend has no internal scalar task decomposition; target task chunking is unused',
+                'debug_only': bool(model.backbone.debug_only)}
     device = inputs.z_context.device
     cuda_devices = [] if device.type != 'cuda' else [device.index if device.index is not None else torch.cuda.current_device()]
     training = model.training
@@ -164,7 +232,6 @@ def audit_target_chunk_invariance(model, inputs: ForecastInputs, *,
             features, z, _ = model.make_features(inputs)
             b, l, c = z.shape
             total = b * c
-            labels = z.transpose(1, 2).reshape(total, l)
             cpu_rng = torch.random.get_rng_state()
             cuda_rng = {idx: torch.cuda.get_rng_state(idx) for idx in cuda_devices}
             reference = None
@@ -176,16 +243,13 @@ def audit_target_chunk_invariance(model, inputs: ForecastInputs, *,
             for chunk in (reference_chunk, *chunk_sizes):
                 if isinstance(chunk, bool) or int(chunk) != chunk or chunk < 1:
                     raise ValueError('Audit chunk sizes must be positive integers')
-                _check_native_task_batch(model, min(total, chunk), l)
+                model.backbone.check_task_batch(min(total, chunk), l)
                 torch.random.set_rng_state(cpu_rng)
                 for idx, state in cuda_rng.items():
                     torch.cuda.set_rng_state(state, idx)
-                outputs = []
-                for start in range(0, total, chunk):
-                    stop = min(total, start + chunk)
-                    ids = torch.arange(start, stop, device=device) // c
-                    outputs.append(model.backbone(features.x_context.index_select(0, ids),
-                                                  labels[start:stop], features.x_query.index_select(0, ids)))
+                outputs = [prediction for _, _, prediction in model.backbone.iter_task_predictions(
+                    features.x_context, z, features.x_query,
+                    task_chunk_size=int(chunk), checkpoint_tasks=False)]
                 prediction = torch.cat(outputs, 0)
                 if reference is None:
                     reference = prediction
@@ -223,7 +287,15 @@ def profile_full_update(model, batch: EpisodeBatch, *, target_chunk_size: int,
     if cuda:
         torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
-    frozen_before = state_digest(model.backbone)
+    frozen_names = [name for name, parameter in model.named_parameters() if not parameter.requires_grad]
+    trainable_names = [name for name, parameter in model.named_parameters() if parameter.requires_grad]
+    # Frozen modules run in eval mode, so their buffers must also stay fixed.
+    for prefix, module in [('backbone', model.backbone), ('feature_generator', model.feature_generator)]:
+        if not any(parameter.requires_grad for parameter in module.parameters()):
+            frozen_names.extend(f'{prefix}.{name}' for name, _ in module.named_buffers())
+    frozen_before = state_digest(model, frozen_names)
+    trainable_before = state_digest(model, trainable_names)
+    backbone_before = state_digest(model.backbone)
     generator_before = state_digest(model.feature_generator)
     model.train()
     optimizer.zero_grad(set_to_none=True)
@@ -232,16 +304,16 @@ def profile_full_update(model, batch: EpisodeBatch, *, target_chunk_size: int,
     started = time.perf_counter()
     loss, report = full_target_backward(model, batch, target_chunk_size=target_chunk_size)
     if grad_clip is not None:
-        norm = torch.nn.utils.clip_grad_norm_(model.feature_generator.parameters(), grad_clip,
+        norm = torch.nn.utils.clip_grad_norm_((p for p in model.parameters() if p.requires_grad), grad_clip,
                                              error_if_nonfinite=True)
         report['gradient_norm_before_clipping'] = float(norm)
     optimizer.step()
     if cuda:
         torch.cuda.synchronize(device)
     seconds = time.perf_counter() - started
-    frozen_after = state_digest(model.backbone)
+    frozen_after = state_digest(model, frozen_names)
     if frozen_after != frozen_before:
-        raise RuntimeError('Frozen pretrained PFN state changed in the profile update')
+        raise RuntimeError('Frozen model parameters/buffers changed in the profile update')
     report.update({
         'status': 'passed', 'completed_optimizer_updates': 1, 'loss': loss,
         'lookback': l, 'device': str(device), 'dtype': 'float32', 'amp': False,
@@ -254,7 +326,12 @@ def profile_full_update(model, batch: EpisodeBatch, *, target_chunk_size: int,
         'frozen_state_digest_before': frozen_before,
         'frozen_state_digest_after': frozen_after,
         'frozen_state_unchanged': True,
-        'trainable_state_changed': state_digest(model.feature_generator) != generator_before,
+        'trainable_state_changed': state_digest(model, trainable_names) != trainable_before,
+        'feature_generator_state_changed': state_digest(model.feature_generator) != generator_before,
+        'backbone_state_changed': state_digest(model.backbone) != backbone_before,
+        'actual_limix_gpu_update': (
+            cuda and not model.backbone.debug_only and
+            model.backbone.identity().get('adapter') == 'LimiXBackbone'),
         'actual_limix_full160_gpu_update': (
             cuda and not model.backbone.debug_only and
             model.backbone.identity().get('adapter') == 'LimiXBackbone' and
