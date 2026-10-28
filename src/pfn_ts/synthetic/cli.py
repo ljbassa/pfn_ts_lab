@@ -13,6 +13,8 @@ def _configuration_arguments(parser):
     parser.add_argument('--config', default=DEFAULT_CONFIG)
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
     parser.add_argument('--device')
+    parser.add_argument('--target-devices', nargs=2, metavar=('PRIMARY', 'WORKER'),
+                        help='Split frozen-PFN targets across two GPUs; preserves batch and chunk order')
     parser.add_argument('--backbone-manifest')
 
 
@@ -83,6 +85,10 @@ def _config_from_args(args):
         overrides.append(f'validation.metric={metric}')
     if getattr(args, 'selection_metric', None) is not None:
         overrides.append(f'validation.metric={args.selection_metric}')
+    if getattr(args, 'target_devices', None):
+        overrides.append(f'run.target_devices={json.dumps(args.target_devices)}')
+        if args.device is None:
+            overrides.append(f'run.device={json.dumps(args.target_devices[0])}')
     cfg = load_config(args.config, overrides)
     if getattr(args, 'allow_real_validation', False):
         cfg['strict_synthetic'] = False

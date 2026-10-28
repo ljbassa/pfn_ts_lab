@@ -1,5 +1,6 @@
 """Fresh, all-channel synthetic training with exact optimizer-update semantics."""
 from copy import deepcopy
+from contextlib import ExitStack
 from pathlib import Path
 import csv
 import json
@@ -91,6 +92,7 @@ def _resume_config(cfg):
     c = deepcopy(cfg)
     c['training'].pop('max_updates')
     c['run'].pop('device', None)
+    c['run'].pop('target_devices', None)
     c['run']['output_dir'] = str(Path(c['run']['output_dir']).resolve())
     return c
 
@@ -109,7 +111,7 @@ def train(config, run, resume=None):
                 ('real_gradient_exposure', 'real_selection_exposure', 'real_monitoring_exposure')):
             raise ValueError('Strict resume cannot inherit real exposure')
         if _resume_config(saved['config']) != _resume_config(cfg):
-            raise ValueError('Resume changes protocol/config; only max_updates and device may change')
+            raise ValueError('Resume changes protocol/config; only max_updates and device placement may change')
         if cfg['training']['max_updates'] <= saved['global_update']:
             raise ValueError('max_updates must exceed the last completed optimizer update')
         for name in ('initial.pt', 'config.json', 'history.csv'):
@@ -162,6 +164,8 @@ def train(config, run, resume=None):
                 train_corpus_identity=identity, train_corpus_retained_entirely=train_bank.manifest.get(
                     'validation_mode') != 'holdout_from_corpus',
                 scheduler_policy='none; max_updates extension preserves optimizer and sampler state',
+                target_execution=dict(devices=cfg['run']['target_devices'],
+                    accumulation='original target chunk order; no worker-local reduction'),
                 precision='fp32', provenance=provenance))
     atomic_json(run / 'environment.json', environment_info())
     started = time.perf_counter()
@@ -191,11 +195,16 @@ def train(config, run, resume=None):
               'best_update', 'validation_count', 'seconds', 'target_tasks', 'feature_width']
     history = run / 'history.csv'
     stop_reason = 'max_updates'
-    with history.open('a' if saved else 'w', newline='') as stream:
+    with ExitStack() as stack, history.open('a' if saved else 'w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         if not saved:
             writer.writeheader()
             stream.flush()
+        backward = lambda batch, **kwargs: full_target_backward(model, batch, **kwargs)
+        if cfg['run']['target_devices']:
+            from .parallel import TargetParallelExecutor
+            executor = stack.enter_context(TargetParallelExecutor(model, cfg['run']['target_devices']))
+            backward = executor.backward
         try:
             while update < t['max_updates']:
                 # Retry/restart after an interrupted microbatch begins at this boundary.
@@ -215,7 +224,7 @@ def train(config, run, resume=None):
                         B, L, C = batch.inputs.z_context.shape
                         if (L, batch.target.shape[1], C) != (d['lookback'], d['horizon'], d['channels']):
                             raise ValueError('Synthetic sampler changed the full-channel training schema')
-                        loss, stats = full_target_backward(model, batch,
+                        loss, stats = backward(batch,
                             target_chunk_size=t['target_chunk_size'], loss_divisor=t['grad_accum_steps'])
                         if not math.isfinite(loss):
                             raise FloatingPointError('Nonfinite training loss')
@@ -302,6 +311,8 @@ def validate_checkpoint(path, out, device=None):
 def profile(config, out, device=None):
     """One diagnostic optimizer update; does not generate or claim an official corpus."""
     cfg = _config(config, device=device)
+    if cfg['run']['target_devices']:
+        raise ValueError('Use scripts/benchmark_target_parallel.py for paired target-parallel profiling')
     seed_all(cfg['run']['seed'], cfg['run']['deterministic'])
     dev = torch.device(cfg['run']['device'])
     if cfg['backbone']['name'] != 'limix' or dev.type != 'cuda':

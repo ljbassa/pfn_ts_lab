@@ -1,0 +1,8 @@
+# Same batches, target chunks and optimizer updates as the single-GPU recipe.
+# Verified on GPUs 4 and 6; see artifacts/target_parallel_gpu46_verification_20261028.json.
+includes:
+  - synthetic_full160.yaml
+run:
+  device: cuda:4
+  target_devices: [cuda:4, cuda:6]
+  output_dir: runs/synthetic/full160_gpu46_seed0

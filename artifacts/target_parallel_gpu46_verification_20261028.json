@@ -1,0 +1,516 @@
+{
+  "status": "passed",
+  "started_at_kst": "2026-10-28T15:36:37.686337+09:00",
+  "finished_at_kst": "2026-10-28T15:49:00.521317+09:00",
+  "acceptance": {
+    "exact_training": true,
+    "frozen_backbone_unchanged": true,
+    "minimum_speedup_exclusive": 1.0,
+    "faster": true,
+    "ready_to_apply": true,
+    "measured_pairs": 3
+  },
+  "equivalence_policy": "torch.equal for every raw/clipped gradient, parameter and AdamW state tensor; exact loss, gradient norm and primary training RNG equality; no tolerance acceptance",
+  "gpus": [
+    {
+      "device": "cuda:4",
+      "name": "NVIDIA RTX A6000",
+      "uuid": "65db268b-9072-e943-e3fc-8e931c3f0b5a",
+      "total_memory_bytes": 50897289216
+    },
+    {
+      "device": "cuda:6",
+      "name": "NVIDIA RTX A6000",
+      "uuid": "f5304900-88ce-fe28-e4fa-f3f6ada1b07d",
+      "total_memory_bytes": 50897289216
+    }
+  ],
+  "environment": {
+    "python": "3.12.15",
+    "torch": "2.9.1+cu126",
+    "cuda_runtime": "12.6",
+    "cuda_available": true,
+    "gpus": [
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000",
+      "NVIDIA RTX A6000"
+    ],
+    "source_sha256": "f53e5c2cd7543ec9c93e09ffacf4e1d474c552a72db5d9f4eefb3e9d72cbfa21",
+    "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35"
+  },
+  "cpu_threads": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "torch_intraop": 1,
+    "torch_interop": 1
+  },
+  "training": {
+    "max_updates": 50000,
+    "val_every": 500,
+    "save_last_every": 500,
+    "grad_accum_steps": 1,
+    "batch_size": 1,
+    "target_chunk_size": 1,
+    "precision": "fp32",
+    "lr": 0.0001,
+    "weight_decay": 0.0001,
+    "clip_grad_norm": 1.0,
+    "log_every": 16,
+    "allow_debug_backbone": false,
+    "early_stopping": {
+      "enabled": false,
+      "patience_validations": 10,
+      "min_delta": 0.0
+    },
+    "scheduler": {
+      "name": "none"
+    }
+  },
+  "input_schema": {
+    "lookback": 96,
+    "horizon": 96,
+    "channels": 160
+  },
+  "corpus_digest": "8713e6d964818b18b9d0f3bb43f27aab6609cff09a1f41d57f727efa6e6c8533",
+  "pretrained_pfn_identity": {
+    "adapter": "LimiXBackbone",
+    "debug_only": false,
+    "code_revision": "9d78c1b420b29a75d9e0149b08399927c1be2457",
+    "checkpoint_sha256": "ee6d6ae865821ca790a40a0199d09a662f4509da5e4c26535809432e599e7a52",
+    "source_sha256": "6dcd9f38879105f1d2befae2bd1561f747c7111d34a752b95749e0061fd8f53e",
+    "execution": "FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval",
+    "feature_seed": 12345
+  },
+  "frozen_backbone_unchanged": true,
+  "base_git_commit": "4485eb54afc3b0d1dcba2d3e6a2f609228199c93",
+  "tested_computational_files_sha256": {
+    "src/pfn_ts/synthetic/parallel.py": "eecde3d05dd1ee07d1fbfade428a779d665e961bea3a0b4d8c316edaf9530d04",
+    "src/pfn_ts/synthetic/optimization.py": "9f87741233285ec91c16053eb4d17fd870f221f5736fa04e41c44b83557def9f"
+  },
+  "tested_benchmark_script_sha256": "26214a0accffe526b037aa877227507594217528ec8943f6f6d7166212bbc465",
+  "source_followup": "CLI/config compatibility fixes and tests were completed during the GPU audit; computational parallel.py and optimization.py hashes above stayed unchanged. The final repository source is covered by the CPU suite.",
+  "raw_audit_sha256": "7731e93dbfac3c5e4506a941fb3ac016bd67a07043ef4b2a66e6bd44f0aec60b",
+  "pairs": [
+    {
+      "phase": "warmup",
+      "pair": 1,
+      "order": [
+        "single",
+        "parallel"
+      ],
+      "single_seconds": 120.45915088593028,
+      "parallel_seconds": 60.633140451973304,
+      "speedup": 1.986688302601518,
+      "losses": {
+        "single": [
+          2.468981981277466
+        ],
+        "parallel": [
+          2.468981981277466
+        ]
+      },
+      "grad_norm": {
+        "single": 81.5347671508789,
+        "parallel": 81.5347671508789
+      },
+      "exact": true,
+      "checks": {
+        "losses": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "grad_norm": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "raw_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "clipped_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "feature_state": {
+          "exact": true,
+          "tensor_leaves": 26,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "optimizer": {
+          "exact": true,
+          "tensor_leaves": 75,
+          "scalar_leaves": 38,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "training_rng": {
+          "exact": true,
+          "tensor_leaves": 2,
+          "scalar_leaves": 1255,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        }
+      },
+      "all_cuda_rng_comparison": {
+        "exact": true,
+        "tensor_leaves": 8,
+        "scalar_leaves": 0,
+        "unequal_leaves": 0,
+        "max_absolute_difference": 0.0,
+        "max_symmetric_relative_difference": 0.0,
+        "first_differences": []
+      }
+    },
+    {
+      "phase": "measurement",
+      "pair": 2,
+      "order": [
+        "parallel",
+        "single"
+      ],
+      "single_seconds": 121.47356951900292,
+      "parallel_seconds": 60.590916606015526,
+      "speedup": 2.004814852181043,
+      "losses": {
+        "parallel": [
+          2.2797446250915527
+        ],
+        "single": [
+          2.2797446250915527
+        ]
+      },
+      "grad_norm": {
+        "parallel": 36.12060546875,
+        "single": 36.12060546875
+      },
+      "exact": true,
+      "checks": {
+        "losses": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "grad_norm": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "raw_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "clipped_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "feature_state": {
+          "exact": true,
+          "tensor_leaves": 26,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "optimizer": {
+          "exact": true,
+          "tensor_leaves": 75,
+          "scalar_leaves": 38,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "training_rng": {
+          "exact": true,
+          "tensor_leaves": 2,
+          "scalar_leaves": 1255,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        }
+      },
+      "all_cuda_rng_comparison": {
+        "exact": true,
+        "tensor_leaves": 8,
+        "scalar_leaves": 0,
+        "unequal_leaves": 0,
+        "max_absolute_difference": 0.0,
+        "max_symmetric_relative_difference": 0.0,
+        "first_differences": []
+      }
+    },
+    {
+      "phase": "measurement",
+      "pair": 3,
+      "order": [
+        "single",
+        "parallel"
+      ],
+      "single_seconds": 121.497025580029,
+      "parallel_seconds": 60.79123245202936,
+      "speedup": 1.998594545289123,
+      "losses": {
+        "single": [
+          2.084591865539551
+        ],
+        "parallel": [
+          2.084591865539551
+        ]
+      },
+      "grad_norm": {
+        "single": 35.23907470703125,
+        "parallel": 35.23907470703125
+      },
+      "exact": true,
+      "checks": {
+        "losses": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "grad_norm": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "raw_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "clipped_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "feature_state": {
+          "exact": true,
+          "tensor_leaves": 26,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "optimizer": {
+          "exact": true,
+          "tensor_leaves": 75,
+          "scalar_leaves": 38,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "training_rng": {
+          "exact": true,
+          "tensor_leaves": 2,
+          "scalar_leaves": 1255,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        }
+      },
+      "all_cuda_rng_comparison": {
+        "exact": true,
+        "tensor_leaves": 8,
+        "scalar_leaves": 0,
+        "unequal_leaves": 0,
+        "max_absolute_difference": 0.0,
+        "max_symmetric_relative_difference": 0.0,
+        "first_differences": []
+      }
+    },
+    {
+      "phase": "measurement",
+      "pair": 4,
+      "order": [
+        "parallel",
+        "single"
+      ],
+      "single_seconds": 121.44800718210172,
+      "parallel_seconds": 60.76047226297669,
+      "speedup": 1.998799592216203,
+      "losses": {
+        "parallel": [
+          2.8277742862701416
+        ],
+        "single": [
+          2.8277742862701416
+        ]
+      },
+      "grad_norm": {
+        "parallel": 26.88027572631836,
+        "single": 26.88027572631836
+      },
+      "exact": true,
+      "checks": {
+        "losses": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "grad_norm": {
+          "exact": true,
+          "tensor_leaves": 0,
+          "scalar_leaves": 1,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "raw_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "clipped_gradients": {
+          "exact": true,
+          "tensor_leaves": 25,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "feature_state": {
+          "exact": true,
+          "tensor_leaves": 26,
+          "scalar_leaves": 0,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "optimizer": {
+          "exact": true,
+          "tensor_leaves": 75,
+          "scalar_leaves": 38,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        },
+        "training_rng": {
+          "exact": true,
+          "tensor_leaves": 2,
+          "scalar_leaves": 1255,
+          "unequal_leaves": 0,
+          "max_absolute_difference": 0.0,
+          "max_symmetric_relative_difference": 0.0,
+          "first_differences": []
+        }
+      },
+      "all_cuda_rng_comparison": {
+        "exact": true,
+        "tensor_leaves": 8,
+        "scalar_leaves": 0,
+        "unequal_leaves": 0,
+        "max_absolute_difference": 0.0,
+        "max_symmetric_relative_difference": 0.0,
+        "first_differences": []
+      }
+    }
+  ],
+  "benchmark_scope": "full backward, raw-gradient clone, clipping, clipped-gradient clone, optimizer.step, device synchronization; excludes corpus/model initialization, batch transfers, snapshots and comparison",
+  "parallel_executor_startup_seconds": 2.204546696972102,
+  "single_seconds": [
+    121.47356951900292,
+    121.497025580029,
+    121.44800718210172
+  ],
+  "parallel_seconds": [
+    60.590916606015526,
+    60.79123245202936,
+    60.76047226297669
+  ],
+  "median_single_seconds": 121.47356951900292,
+  "median_parallel_seconds": 60.76047226297669,
+  "median_speedup": 1.9992202989018022,
+  "full_training_run": false,
+  "existing_runs_modified": false,
+  "worker_peak_allocated_bytes": 17991309824,
+  "final_cpu_validation": {
+    "command": "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m pytest -q",
+    "passed": 171,
+    "seconds": 23.31
+  },
+  "gpu46_configuration_matches_single_gpu_recipe": true
+}

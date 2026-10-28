@@ -45,6 +45,7 @@ def apply_overrides(config, overrides=()):
 def normalize_config(config):
     """Only the old `updates` alias is accepted; epochs have no fresh meaning."""
     config = deepcopy(config)
+    config['run'].setdefault('target_devices', [])
     training = config['training']
     if 'epochs' in training or 'steps_per_epoch' in training:
         raise ValueError('Fresh training uses optimizer max_updates; remove epoch/steps_per_epoch keys')
@@ -57,7 +58,9 @@ def normalize_config(config):
 
 
 def load_config(path, overrides=None):
-    result = normalize_config(apply_overrides(_read(path), overrides or ()))
+    raw = _read(path)
+    raw['run'].setdefault('target_devices', [])
+    result = normalize_config(apply_overrides(raw, overrides or ()))
     validate_config(result)
     return result
 
@@ -77,6 +80,21 @@ def validate_config(config):
         raise ValueError('Fresh protocol freezes the raw pretrained PFN')
     if config['run']['variant'] != 'B2':
         raise ValueError('Fresh training initializes and trains the B2 feature generator')
+    devices = config['run'].get('target_devices', [])
+    if not isinstance(devices, list):
+        raise ValueError('run.target_devices must be a list')
+    if devices:
+        import torch
+        try:
+            parsed = [torch.device(value) for value in devices]
+        except (TypeError, RuntimeError) as exc:
+            raise ValueError('Invalid target devices') from exc
+        if len(parsed) != 2 or parsed[0] != torch.device(config['run']['device']):
+            raise ValueError('Exactly two target devices required; first must match run.device')
+        cpu_debug = all(device.type == 'cpu' for device in parsed) and config.get('debug_smoke', False)
+        if not cpu_debug and (any(device.type != 'cuda' or device.index is None for device in parsed)
+                              or parsed[0] == parsed[1]):
+            raise ValueError('Target devices must be two distinct explicit CUDA devices')
     profile = config.get('profile_name', 'full160')
     if profile == 'full160':
         if (d['lookback'], d['horizon'], d['channels']) != (96, 96, 160):

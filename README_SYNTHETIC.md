@@ -12,6 +12,80 @@ Each target task still receives all P=649 features during training. The exact tw
 
 `global_update` counts successful optimizer steps. A finite strict improvement updates `best.pt`, even when smaller than early-stopping `min_delta`; ties retain the earlier best. `initial.pt` is step 0, and can also be the selected best with phase `initial`. `last.pt` contains the latest completed update and optimizer/sampler/RNG resume state. Disabled early stopping runs to max_updates even if validation worsens. Enabled patience counts validations against a separate min_delta anchor. Nonfinite loss/validation is fatal. A final non-periodic validation runs once. The implemented LR policy is `scheduler.name: none`; other schedulers/AMP fail explicitly rather than silently changing resume semantics.
 
+## One training run on two GPUs
+
+`--target-devices cuda:4 cuda:6` splits the existing ordered PFN target chunks
+between two persistent processes. Both GPUs see every input feature. The primary
+GPU builds the temporal feature graph once and handles the first half of the
+chunks; the worker computes the remaining chunks with an identical frozen PFN.
+The primary accumulates each worker chunk's loss and common-X gradients in the
+original single-GPU order, then performs the one temporal backward and optimizer
+update. A receiver thread drains results while the primary computes, so pipe
+backpressure does not serialize the two halves.
+
+Batch size, gradient accumulation, target chunk size, data/noise order, loss
+normalization, learning rate, clipping, precision and optimizer-step count are
+unchanged. Validation, selection, logging and checkpoints remain on the primary
+GPU. Only execution placement changes, including on same-run resume. There is no
+DDP gradient averaging or automatic batch-size increase. The ordinary single-GPU
+configuration remains available.
+
+```bash
+conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full160.yaml \
+  --target-devices cuda:4 cuda:6 --run runs/synthetic/full160_gpu46_seed0
+
+# Resume the same run with unchanged training settings and sampler/AdamW state:
+conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full160.yaml \
+  --target-devices cuda:4 cuda:6 --run runs/synthetic/full160_gpu46_seed0 \
+  --resume runs/synthetic/full160_gpu46_seed0/last.pt
+```
+
+Device indices are relative to `CUDA_VISIBLE_DEVICES`. With
+`CUDA_VISIBLE_DEVICES=4,6`, use `--target-devices cuda:0 cuda:1`. The first target
+device is also `run.device`; an explicit conflicting `--device` is rejected.
+Two matching GPUs are required for the tested exact-result contract. The worker
+uses a separate PFN replica and returns ordered FP32 contributions rather than
+pre-summed partial gradients. Worker failure aborts the current update; the
+runner restores its previous completed-update boundary and closes the worker.
+
+Run the actual corpus/PFN comparison before relying on a new hardware or software
+combination:
+
+```bash
+conda run --no-capture-output -n pfn-ts python -u scripts/benchmark_target_parallel.py \
+  --devices cuda:4 cuda:6 --warmup 1 --steps 3 \
+  --out artifacts/target_parallel_gpu4_gpu6.json
+```
+
+This performs a warmup pair and at least three measured update pairs, alternating
+execution order. Each pair starts from identical model, AdamW and RNG snapshots
+and uses the same real corpus episodes and target chunks. It requires exact
+`torch.equal` agreement for raw/clipped gradients, updated parameters, optimizer
+state and training RNG, plus exact loss and clipping norm. A failed equality or
+speed check exits with an error and records the result. Timings include result
+transfer, ordered accumulation, backward, clipping and optimizer stepping;
+process/model startup is reported separately. The ordinary `profile` command
+rejects target-parallel settings and directs users to this paired benchmark.
+
+The 2026-10-28 real-corpus check on GPU 4 and GPU 6 (RTX A6000, PyTorch
+2.9.1+cu126, FP32, batch 1, accumulation 1, target chunk 1) passed the warmup and
+all three measured pairs with zero-tolerance equality for all checked training
+state. Median update time was **121.47 s single GPU / 60.76 s two GPUs**, a
+**1.999x** speedup; worker startup took 2.20 s. This measures training updates;
+validation remains single-device. The compact [verification record](artifacts/target_parallel_gpu46_verification_20261028.json)
+preserves the tested computational-source hashes and all per-pair equality checks.
+Use [synthetic_full160_gpu46.yaml](configs/experiment/synthetic_full160_gpu46.yaml)
+for the verified placement with every training/data/model setting inherited
+unchanged from the ordinary recipe:
+
+```bash
+conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full160_gpu46.yaml \
+  --run runs/synthetic/full160_gpu46_seed0
+```
+
 ## Verified official source and recipe differences
 
 The inspected official source is pinned to commit `e11d5c2982b0e49b87873cbddcb7712641861268` of [egetaga/TimePFN](https://github.com/egetaga/TimePFN/tree/e11d5c2982b0e49b87873cbddcb7712641861268). The two actual generator files are [LMC_Synth.py](https://github.com/egetaga/TimePFN/blob/e11d5c2982b0e49b87873cbddcb7712641861268/synthetic_data_generation/LMC_Synth.py) and [kernel-synth.py](https://github.com/egetaga/TimePFN/blob/e11d5c2982b0e49b87873cbddcb7712641861268/synthetic_data_generation/kernel-synth.py). The directory contains no generation shell script. The adapters were compared with [Dataset_GaussianP / Dataset_GaussianPCoregionalization](https://github.com/egetaga/TimePFN/blob/e11d5c2982b0e49b87873cbddcb7712641861268/data_provider/data_loader.py) and [data_factory.py](https://github.com/egetaga/TimePFN/blob/e11d5c2982b0e49b87873cbddcb7712641861268/data_provider/data_factory.py).
