@@ -78,7 +78,8 @@ def active_pids():
 
 
 @pytest.mark.parametrize('dropout', [0.0, 0.2])
-def test_persistent_worker_preserves_three_adamw_updates_and_rng(dropout):
+@pytest.mark.parametrize('device_count', [1, 2, 3, 4])
+def test_persistent_workers_preserve_three_adamw_updates_and_rng(dropout, device_count):
     torch.manual_seed(817)
     reference = debug_model(dropout=dropout)
     # A worker must receive the actual frozen snapshot, not a fresh default PFN.
@@ -90,10 +91,10 @@ def test_persistent_worker_preserves_three_adamw_updates_and_rng(dropout):
     optimizer_b = torch.optim.AdamW(parallel.optimizer_groups(), weight_decay=1e-4)
     initial_pids = active_pids()
     rng_before_start = torch.random.get_rng_state()
-    with TargetParallelExecutor(parallel, ['cpu', 'cpu']) as executor:
+    with TargetParallelExecutor(parallel, ['cpu'] * device_count) as executor:
         assert torch.equal(torch.random.get_rng_state(), rng_before_start)
         worker_pids = active_pids() - initial_pids
-        assert len(worker_pids) == 1
+        assert len(worker_pids) == device_count - 1
         for update in range(3):
             value = batch(seed=724 + update)
             optimizer_a.zero_grad(set_to_none=True)
@@ -114,6 +115,10 @@ def test_persistent_worker_preserves_three_adamw_updates_and_rng(dropout):
                 assert report[key] == expected_report[key]
             assert report['target_chunks'] == 5
             assert report['ordered_chunk_accumulation'] is True
+            assert report['devices'] == ['cpu'] * device_count
+            assert len(report['chunks_per_device']) == device_count
+            assert sum(report['chunks_per_device']) == 5
+            assert len(report['active_devices']) == device_count
             assert report['debug_only'] is True
             norm_a = torch.nn.utils.clip_grad_norm_(reference.feature_generator.parameters(), 1.0)
             norm_b = torch.nn.utils.clip_grad_norm_(parallel.feature_generator.parameters(), 1.0)
@@ -127,12 +132,13 @@ def test_persistent_worker_preserves_three_adamw_updates_and_rng(dropout):
     assert state_digest(parallel.backbone) == state_digest(reference.backbone) == frozen
 
 
-def test_unequal_microbatch_accumulation_and_partial_last_chunk_are_exact():
+@pytest.mark.parametrize('device_count', [1, 2, 3, 4])
+def test_unequal_microbatch_accumulation_and_partial_last_chunk_are_exact(device_count):
     torch.manual_seed(123)
     reference = debug_model()
     parallel = deepcopy(reference)
     value = batch(batch_size=3)
-    with TargetParallelExecutor(parallel, ['cpu', 'cpu']) as executor:
+    with TargetParallelExecutor(parallel, ['cpu'] * device_count) as executor:
         for first, last in ((0, 2), (2, 3)):
             microbatch = slice_batch(value, first, last)
             divisor = 3 / (last - first)
@@ -158,6 +164,37 @@ def test_single_chunk_fallback_matches_reference_and_preserves_rng():
     assert actual == expected and report['target_chunks'] == 1
     assert_exact_gradients(parallel, reference)
     assert torch.equal(torch.random.get_rng_state(), before)
+
+
+@pytest.mark.parametrize('feature_mode', ['trainable', 'frozen'])
+def test_single_device_executor_preserves_trainable_multi_output_backend(feature_mode):
+    torch.manual_seed(419)
+    cfg = deepcopy(debug_model(dropout=0.2).cfg)
+    cfg['data'] = {'lookback': 8}
+    cfg['backbone'].update(name='mlp', mlp_hidden_dims=[8], mlp_dropout=0.2)
+    cfg['policy'].update(mode='full', feature_mode=feature_mode, pfn_lr=1e-3)
+    reference = TemporalPFN(cfg).train()
+    parallel = deepcopy(reference)
+    value = batch()
+    before = torch.random.get_rng_state()
+    expected, expected_report = full_target_backward(reference, value, target_chunk_size=3)
+    after_reference = torch.random.get_rng_state()
+    torch.random.set_rng_state(before)
+    initial_pids = active_pids()
+    with TargetParallelExecutor(parallel, ['cpu']) as executor:
+        assert active_pids() == initial_pids
+        actual, report = executor.backward(value, target_chunk_size=3)
+    assert actual == expected
+    assert torch.equal(torch.random.get_rng_state(), after_reference)
+    assert report['scalar_task_core'] is False
+    assert report['target_chunking_applied'] is False
+    assert_exact_state(report['backbone_gradients'], expected_report['backbone_gradients'])
+    assert_exact_state({name: parameter.grad for name, parameter in parallel.named_parameters()},
+                       {name: parameter.grad for name, parameter in reference.named_parameters()})
+    for model in (reference, parallel):
+        torch.optim.AdamW(model.optimizer_groups(), weight_decay=1e-4).step()
+    assert_exact_state(parallel.state_dict(), reference.state_dict())
+    assert active_pids() == initial_pids
 
 
 def test_nonfinite_input_failure_propagates_and_closes_child():
@@ -194,10 +231,61 @@ def test_worker_exit_is_reported_instead_of_waiting_forever():
     assert active_pids() == initial_pids
 
 
+def test_idle_workers_rejoin_after_fewer_chunks_than_requested_devices():
+    torch.manual_seed(912)
+    reference = debug_model(dropout=0.2)
+    parallel = deepcopy(reference)
+    initial_pids = active_pids()
+    with TargetParallelExecutor(parallel, ['cpu'] * 4) as executor:
+        worker_pids = active_pids() - initial_pids
+        assert len(worker_pids) == 3
+        # Two chunks, one chunk, four chunks, three chunks: idle children must
+        # remain usable, and no delayed result may leak into the next batch.
+        for channels in (3, 1, 7, 5):
+            value = batch(channels=channels, batch_size=1)
+            reference.zero_grad(set_to_none=True)
+            parallel.zero_grad(set_to_none=True)
+            before = torch.random.get_rng_state()
+            expected, expected_report = full_target_backward(reference, value, target_chunk_size=2)
+            after_reference = torch.random.get_rng_state()
+            torch.random.set_rng_state(before)
+            actual, report = executor.backward(value, target_chunk_size=2)
+            assert actual == expected
+            assert report['target_tasks'] == channels
+            assert report['target_chunks'] == expected_report['target_chunks']
+            assert report['target_elements'] == value.target.numel()
+            assert report['target_coverage'] == f'{channels}/{channels}'
+            assert len(report['chunks_per_device']) == 4
+            assert sum(report['chunks_per_device']) == expected_report['target_chunks']
+            assert sum(count > 0 for count in report['chunks_per_device']) == min(
+                4, expected_report['target_chunks'])
+            assert_exact_gradients(parallel, reference)
+            assert torch.equal(torch.random.get_rng_state(), after_reference)
+            assert active_pids() - initial_pids == worker_pids
+    assert active_pids() == initial_pids
+
+
+def test_one_failed_worker_closes_all_other_workers():
+    initial_pids = active_pids()
+    with TargetParallelExecutor(debug_model(), ['cpu'] * 4) as executor:
+        workers = sorted((child for child in multiprocessing.active_children()
+                          if child.pid not in initial_pids), key=lambda child: child.pid)
+        assert len(workers) == 3
+        # Earlier workers may already receive work before the final send fails.
+        workers[-1].terminate()
+        workers[-1].join(timeout=5)
+        assert not workers[-1].is_alive()
+        with pytest.raises(RuntimeError, match='worker|Worker|exited|exit|pipe|closed'):
+            executor.backward(batch(), target_chunk_size=2)
+        assert active_pids() == initial_pids
+        assert all(not child.is_alive() for child in workers)
+    assert active_pids() == initial_pids
+
+
 @pytest.mark.parametrize('devices, primary', [
     ('cuda:4,cuda:6', 'cuda:4'),
-    (['cuda:4'], 'cuda:4'),
     (['cuda:4', 'cuda:4'], 'cuda:4'),
+    (['cuda:4', 'cuda:6', 'cuda:6'], 'cuda:4'),
     (['cuda:4', 'cpu'], 'cuda:4'),
     (['cuda', 'cuda:6'], 'cuda'),
     (['cuda:4', 'cuda:6'], 'cuda:0'),
@@ -212,18 +300,33 @@ def test_config_rejects_invalid_or_nondebug_cpu_device_assignments(devices, prim
         validate_config(cfg)
 
 
-def test_cli_selects_primary_gpu_without_changing_training_objective():
+@pytest.mark.parametrize('devices', [
+    ['cuda:4'], ['cuda:4', 'cuda:6'], ['cuda:4', 'cuda:6', 'cuda:7'],
+    ['cuda:4', 'cuda:5', 'cuda:6', 'cuda:7'],
+])
+def test_cli_selects_primary_gpu_without_changing_training_objective(devices):
     from pfn_ts.synthetic.cli import _config_from_args, build_parser
 
     parser = build_parser()
     default = _config_from_args(parser.parse_args(['check-config']))
-    parallel = _config_from_args(parser.parse_args([
-        'check-config', '--target-devices', 'cuda:4', 'cuda:6']))
+    parallel = _config_from_args(parser.parse_args(['check-config', '--target-devices', *devices]))
     assert parallel['run']['device'] == 'cuda:4'
-    assert parallel['run']['target_devices'] == ['cuda:4', 'cuda:6']
+    assert parallel['run']['target_devices'] == devices
     assert parallel['training'] == default['training']
     assert parallel['data'] == default['data']
     assert parallel['module'] == default['module']
+
+
+@pytest.mark.parametrize('filename, feature_mode', [
+    ('synthetic_full160.yaml', 'frozen'), ('synthetic_full40_mlp.yaml', 'trainable'),
+])
+def test_single_device_config_allows_existing_backbone_adaptation(filename, feature_mode):
+    from pfn_ts.synthetic.config import load_config, validate_config
+
+    cfg = load_config(Path(__file__).parents[1] / 'configs/experiment' / filename)
+    cfg['run'].update(device='cpu', target_devices=['cpu'])
+    cfg['policy'].update(mode='full', feature_mode=feature_mode)
+    validate_config(cfg)
 
 
 def test_cli_remaps_existing_device_pair_before_config_validation(tmp_path):

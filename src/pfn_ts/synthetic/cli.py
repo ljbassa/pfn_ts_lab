@@ -26,8 +26,8 @@ def _configuration_arguments(parser):
                         f'otherwise {DEFAULT_CONFIG}')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
     parser.add_argument('--device')
-    parser.add_argument('--target-devices', nargs=2, metavar=('PRIMARY', 'WORKER'),
-                        help='Split frozen-PFN targets across two GPUs; preserves batch and chunk order')
+    parser.add_argument('--target-devices', nargs='+', metavar='DEVICE',
+                        help='Use one GPU or split frozen-PFN targets across several; first is primary')
     parser.add_argument('--backbone-manifest')
     parser.add_argument('--length-mode', choices=['fixed', 'short', 'long', 'both', 'custom'],
                         help='Training context/horizon mixture: fixed uses config lookback/horizon; '

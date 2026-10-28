@@ -479,7 +479,7 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
         atomic_json(run / 'status.json', dict(status='running', global_update=update,
                                               test_evaluated=False))
         backward = lambda batch, **kwargs: full_target_backward(model, batch, **kwargs)
-        if cfg['run']['target_devices']:
+        if len(cfg['run']['target_devices']) > 1:
             from .parallel import TargetParallelExecutor
             executor = stack.enter_context(TargetParallelExecutor(model, cfg['run']['target_devices']))
             backward = executor.backward
@@ -662,7 +662,7 @@ def profile(config, out, device=None):
 def _profile_pair(config, out, device=None, pair=None):
     """One diagnostic optimizer update; does not generate or claim an official corpus."""
     cfg = _config(config, device=device)
-    if cfg['run']['target_devices']:
+    if len(cfg['run']['target_devices']) > 1:
         raise ValueError('Use scripts/benchmark_target_parallel.py for paired target-parallel profiling')
     seed_all(cfg['run']['seed'], cfg['run']['deterministic'])
     dev = torch.device(cfg['run']['device'])

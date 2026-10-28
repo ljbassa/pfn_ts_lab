@@ -270,26 +270,41 @@ python -u scripts/synthetic_experiments.py evaluate \
 
 자동 스크립트의 평가 결과는 `$EXP/pfn_c40/eval_before_ETTh1/ETTh1/B2_test/metrics.json`처럼 저장하며 `before/after`, `ETTh1/ETTh2` 네 조합이 생깁니다. 예측 배열, horizon별/변수별 지표도 같은 폴더에 저장됩니다. ETTh 평가는 L=96/H=96, C=7, 공식 test 구간의 2,785개 시작점과 train-split std 지표를 사용합니다.
 
-## One training run on two GPUs
+## One training run on one or more GPUs
 
 The same `--target-devices` option works with upstream `--length-mode` and
 `--length-pairs` sampling. Length/channel ordering, per-microbatch weighting,
 scheduler and checkpoint state remain owned by the original runner. See the
-[length-mixture GPU 4/6 instructions](docs/LENGTH_MIXTURE_TRAINING.md#gpu-46에서-하나의-길이-혼합-학습)
+[length-mixture GPU instructions](docs/LENGTH_MIXTURE_TRAINING.md)
 and [unchanged C40 length recipe with GPU placement](configs/experiment/synthetic_full40_lengths_gpu46.yaml).
 The [integrated verification](artifacts/target_parallel_lengths_gpu46_verification_20261028.json)
 records exact real-PFN agreement at all five length pairs and a 1.875x speedup
 for its explicitly recorded C7/C10 diagnostic mixture. The earlier full160 result
 below records the pre-merge fixed-length audit separately.
 
-`--target-devices cuda:4 cuda:6` splits the existing ordered PFN target chunks
-between two persistent processes. Both GPUs see every input feature. The primary
-GPU builds the temporal feature graph once and handles the first half of the
-chunks; the worker computes the remaining chunks with an identical frozen PFN.
-The primary accumulates each worker chunk's loss and common-X gradients in the
-original single-GPU order, then performs the one temporal backward and optimizer
-update. A receiver thread drains results while the primary computes, so pipe
-backpressure does not serialize the two halves.
+`--target-devices` accepts one or more devices, with the primary device first.
+For example, `cuda:4`, `cuda:4 cuda:6`, and `cuda:4 cuda:6 cuda:7` select one,
+two, and three GPUs. One device uses ordinary single-device training, including
+trainable-PFN and MLP/plugin policies. Omitting the option keeps the usual
+`--device`/`run.device` behavior.
+
+With multiple devices, the existing ordered PFN target chunks are divided among
+the primary process and persistent workers. Every GPU sees all input features.
+The primary builds the temporal feature graph once; each worker has an identical
+frozen PFN. The primary accumulates each worker chunk's loss and common-X
+gradients in the original single-GPU order, then backpropagates through the
+temporal graph. The optimizer steps after all accumulation microbatches.
+Receiver threads drain results while the GPUs compute. Multiple devices require
+a frozen LimiX and trainable feature generator; other adaptation policies retain
+their ordinary single-device path.
+
+The variable-device implementation passed 499 CPU tests, including exact 1/2/3/4
+device execution and N-to-1-to-N resume. Real GPU audits on one GPU (`4`) and
+three GPUs (`4,6,7`) passed all four paired updates with exact training-state
+agreement. The recorded C7/C10 five-length diagnostic mixture measured a 2.402x
+median speedup on three GPUs; this is not a C40 throughput measurement. See the
+[variable-device verification](artifacts/target_parallel_variable_devices_verification_20261028.json)
+for device counts, chunk assignments, checked state and computational-source hashes.
 
 Batch size, gradient accumulation, target chunk size, data/noise order, loss
 normalization, learning rate, clipping, precision and optimizer-step count are
@@ -299,32 +314,44 @@ DDP gradient averaging or automatic batch-size increase. The ordinary single-GPU
 configuration remains available.
 
 ```bash
+# One GPU:
+conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full160.yaml \
+  --target-devices cuda:4 --run runs/synthetic/full160_gpu4_seed0
+
+# Two GPUs:
 conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
   --config configs/experiment/synthetic_full160.yaml \
   --target-devices cuda:4 cuda:6 --run runs/synthetic/full160_gpu46_seed0
 
-# Resume the same run with unchanged training settings and sampler/AdamW state:
+# Three GPUs:
 conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
   --config configs/experiment/synthetic_full160.yaml \
-  --target-devices cuda:4 cuda:6 --run runs/synthetic/full160_gpu46_seed0 \
+  --target-devices cuda:4 cuda:6 cuda:7 --run runs/synthetic/full160_gpu467_seed0
+
+# Resume the same run on three GPUs with its sampler/AdamW/scheduler state:
+conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.py train \
+  --target-devices cuda:4 cuda:6 cuda:7 --run runs/synthetic/full160_gpu46_seed0 \
   --resume runs/synthetic/full160_gpu46_seed0/last.pt
 ```
 
 Device indices are relative to `CUDA_VISIBLE_DEVICES`. With
-`CUDA_VISIBLE_DEVICES=4,6`, use `--target-devices cuda:0 cuda:1`. The first target
+`CUDA_VISIBLE_DEVICES=4,6,7`, use `--target-devices cuda:0 cuda:1 cuda:2`. The first target
 device is also `run.device`; an explicit conflicting `--device` is rejected.
-Two matching GPUs are required for the tested exact-result contract. The worker
-uses a separate PFN replica and returns ordered FP32 contributions rather than
-pre-summed partial gradients. Worker failure aborts the current update; the
-runner restores its previous completed-update boundary and closes the worker.
+Multiple GPUs must be distinct and have matching hardware for the tested exact-result
+contract. Each worker uses a separate PFN replica and returns ordered FP32
+contributions rather than pre-summed partial gradients. Worker failure aborts the
+current update; the runner restores its previous completed-update boundary and
+closes all workers. GPU count can change on same-run resume. Speed depends on
+the workload and transfer overhead; adding N GPUs does not guarantee an N-fold speedup.
 
 Run the actual corpus/PFN comparison before relying on a new hardware or software
 combination:
 
 ```bash
 conda run --no-capture-output -n pfn-ts python -u scripts/benchmark_target_parallel.py \
-  --devices cuda:4 cuda:6 --warmup 1 --steps 3 \
-  --out artifacts/target_parallel_gpu4_gpu6.json
+  --devices cuda:4 cuda:6 cuda:7 --warmup 1 --steps 3 \
+  --out artifacts/target_parallel_gpu4_gpu6_gpu7.json
 ```
 
 This performs a warmup pair and at least three measured update pairs, alternating
@@ -335,7 +362,7 @@ state and training RNG, plus exact loss and clipping norm. A failed equality or
 speed check exits with an error and records the result. Timings include result
 transfer, ordered accumulation, backward, clipping and optimizer stepping;
 process/model startup is reported separately. The ordinary `profile` command
-rejects target-parallel settings and directs users to this paired benchmark.
+accepts one device and directs multi-device settings to this paired benchmark.
 
 The 2026-10-28 real-corpus check on GPU 4 and GPU 6 (RTX A6000, PyTorch
 2.9.1+cu126, FP32, batch 1, accumulation 1, target chunk 1) passed the warmup and

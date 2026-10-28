@@ -122,23 +122,27 @@ def validate_config(config):
     if not isinstance(devices, list):
         raise ValueError('run.target_devices must be a list')
     if devices:
-        if policy['mode'] != 'frozen' or policy.get('feature_mode', 'trainable') != 'trainable':
-            raise ValueError('Target parallelism requires a frozen PFN and trainable temporal features')
         import torch
         try:
             parsed = [torch.device(value) for value in devices]
         except (TypeError, RuntimeError) as exc:
             raise ValueError('Invalid target devices') from exc
-        if len(parsed) != 2 or parsed[0] != torch.device(config['run']['device']):
-            raise ValueError('Exactly two target devices required; first must match run.device')
-        cpu_debug = (all(device.type == 'cpu' for device in parsed)
-                     and config.get('debug_smoke', False)
-                     and config['backbone']['name'] == 'debug_ridge')
-        if not cpu_debug and (any(device.type != 'cuda' or device.index is None for device in parsed)
-                              or parsed[0] == parsed[1]):
-            raise ValueError('Target devices must be two distinct explicit CUDA devices')
-        if not cpu_debug and config['backbone']['name'] != 'limix':
-            raise ValueError('Target parallelism supports frozen LimiX; debug_ridge is CPU debug only')
+        if parsed[0] != torch.device(config['run']['device']):
+            raise ValueError('First target device must match run.device')
+        if len(parsed) == 1:
+            if parsed[0].type != 'cpu' and (parsed[0].type != 'cuda' or parsed[0].index is None):
+                raise ValueError('A target device must be an explicit CUDA device or CPU')
+        else:
+            if policy['mode'] != 'frozen' or policy.get('feature_mode', 'trainable') != 'trainable':
+                raise ValueError('Target parallelism requires a frozen PFN and trainable temporal features')
+            cpu_debug = (all(device.type == 'cpu' for device in parsed)
+                         and config.get('debug_smoke', False)
+                         and config['backbone']['name'] == 'debug_ridge')
+            if not cpu_debug and (any(device.type != 'cuda' or device.index is None for device in parsed)
+                                  or len(set(parsed)) != len(parsed)):
+                raise ValueError('Target devices must be distinct explicit CUDA devices')
+            if not cpu_debug and config['backbone']['name'] != 'limix':
+                raise ValueError('Target parallelism supports frozen LimiX; debug_ridge is CPU debug only')
     profile = config.get('profile_name', 'full160')
     channel_mix = d.get('channel_mix', [])
     if not isinstance(channel_mix, list):

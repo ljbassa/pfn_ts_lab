@@ -10,11 +10,15 @@ The default retains the fixed full160 audit. For an existing length-mixture run,
 select its configuration with --config; its length/channel sampler and cosine
 schedule are preserved.
 
+--devices accepts one or more explicit CUDA devices. One device audits ordinary
+single-device placement; multiple devices also require measured acceleration.
+
 Every pair starts from identical feature-generator, AdamW and RNG snapshots and
 uses the same frozen, actual-corpus episodes. The single-GPU result supplies the
 next pair's starting state, so this checks a multi-update training trajectory.
-No training run or checkpoint is modified. A failed exact-equality or speed gate
-is written to JSON and produces a nonzero exit status.
+No training run or checkpoint is modified. Exact equality is always required;
+the speed gate applies to configurations with more than one device. Failures are
+written to JSON and produce a nonzero exit status.
 """
 from __future__ import annotations
 
@@ -229,7 +233,11 @@ def _update(model, optimizer, batches, backward, cfg, devices, *, scheduler=None
 def _source_identity():
     files = ["scripts/benchmark_target_parallel.py", "src/pfn_ts/synthetic/parallel.py",
              "src/pfn_ts/synthetic/optimization.py", "src/pfn_ts/synthetic/runner.py",
-             "src/pfn_ts/synthetic/config.py", "configs/experiment/synthetic_full160.yaml"]
+             "src/pfn_ts/synthetic/config.py", "src/pfn_ts/synthetic/lengths.py",
+             "src/pfn_ts/synthetic/mixed.py", "src/pfn_ts/synthetic/schedules.py",
+             "src/pfn_ts/backbones/base.py", "src/pfn_ts/backbones/limix.py",
+             "src/pfn_ts/model.py", "src/pfn_ts/modules/temporal.py",
+             "src/pfn_ts/modules/normalization.py", "configs/experiment/synthetic_full160.yaml"]
     try:
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
                                          text=True, timeout=10).strip()
@@ -243,14 +251,27 @@ def _source_identity():
                              for name in files if (ROOT / name).is_file()}}
 
 
+def _acceptance(*, device_count, speedup, minimum_speedup, frozen_unchanged, measured_pairs):
+    """Apply the speed requirement after every exact-equivalence check passed."""
+    acceleration_required = device_count > 1
+    faster = speedup > minimum_speedup
+    speed_gate_passed = not acceleration_required or faster
+    return {"exact_training": True, "frozen_backbone_unchanged": frozen_unchanged,
+            "acceleration_required": acceleration_required,
+            "minimum_speedup_exclusive": minimum_speedup if acceleration_required else None,
+            "speed_gate_passed": speed_gate_passed, "faster": faster,
+            "ready_to_apply": speed_gate_passed and frozen_unchanged,
+            "measured_pairs": measured_pairs}
+
+
 def benchmark(args, report):
     from pfn_ts.synthetic.parallel import TargetParallelExecutor
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     devices = [torch.device(item) for item in args.devices]
-    if len(devices) != 2 or any(device.type != "cuda" or device.index is None for device in devices):
-        raise ValueError("Supply exactly two explicit CUDA devices, for example cuda:4 cuda:6")
+    if not devices or any(device.type != "cuda" or device.index is None for device in devices):
+        raise ValueError("Supply one or more explicit CUDA devices, for example cuda:4 or cuda:4 cuda:6 cuda:7")
     if len(set(devices)) != len(devices):
         raise ValueError("CUDA devices must be distinct")
     if args.steps < 3 or args.warmup < 1:
@@ -258,6 +279,7 @@ def benchmark(args, report):
     if not torch.cuda.is_available():
         raise RuntimeError("Actual CUDA devices are required; a CPU fixture cannot pass this audit")
     primary = devices[0]
+    acceleration_required = len(devices) > 1
     cfg = load_config(args.config, args.overrides)
     cfg["run"]["device"] = str(primary)
     if cfg["backbone"]["name"] != "limix" or cfg["training"]["precision"] != "fp32":
@@ -269,6 +291,9 @@ def benchmark(args, report):
     torch.cuda.set_device(primary)
     seed_all(cfg["run"]["seed"], cfg["run"]["deterministic"])
     report.update(configuration=cfg, source=_source_identity(), environment=environment_info(),
+                  device_count=len(devices), worker_count=max(0, len(devices) - 1),
+                  execution_mode="target_parallel" if acceleration_required else "single_device_placement",
+                  acceleration_required=acceleration_required,
                   configuration_file={"path": str(args.config.resolve()),
                                       "sha256": sha256_file(args.config),
                                       "overrides": args.overrides},
@@ -345,12 +370,13 @@ def benchmark(args, report):
     with TargetParallelExecutor(model, devices) as executor:
         _synchronize(devices)
         report["parallel_executor_startup_seconds"] = time.perf_counter() - executor_start
+        report["requested_executor_startup_seconds"] = report["parallel_executor_startup_seconds"]
         report["pairs"] = []
         for index, cpu_batches in enumerate(frozen_batches):
             phase = "warmup" if index < args.warmup else "measurement"
             pair_number = index + 1
             # Alternate order to reduce a persistent first/second-run timing bias.
-            order = ("single", "parallel") if index % 2 == 0 else ("parallel", "single")
+            order = ("single", "requested") if index % 2 == 0 else ("requested", "single")
             outcomes = {}
             batches = [batch.to(primary) for batch in cpu_batches]
             for mode in order:
@@ -364,22 +390,24 @@ def benchmark(args, report):
                                   "pair": pair_number, "mode": mode,
                                   "seconds": outcomes[mode]["seconds"],
                                   "losses": outcomes[mode]["losses"]}), flush=True)
-            single, parallel = outcomes["single"], outcomes["parallel"]
-            checks = {name: _compare(single[name], parallel[name])
+            single, requested = outcomes["single"], outcomes["requested"]
+            checks = {name: _compare(single[name], requested[name])
                       for name in ("losses", "grad_norm", "raw_gradients", "clipped_gradients", "used_lrs", "next_lrs")}
             for name in ("feature_state", "optimizer", "scheduler"):
-                checks[name] = _compare(single["snapshot"][name], parallel["snapshot"][name])
+                checks[name] = _compare(single["snapshot"][name], requested["snapshot"][name])
             checks["training_rng"] = _compare(
                 _training_rng(single["snapshot"]["rng"], primary),
-                _training_rng(parallel["snapshot"]["rng"], primary))
+                _training_rng(requested["snapshot"]["rng"], primary))
             # All-device RNG is disclosed separately: helper-device state need
             # not equal a reference that only trains on the primary device.
             auxiliary_rng = _compare(single["snapshot"]["rng"]["cuda"],
-                                     parallel["snapshot"]["rng"]["cuda"])
+                                     requested["snapshot"]["rng"]["cuda"])
             pair = {"phase": phase, "pair": pair_number, "order": list(order),
                     "single_seconds": single["seconds"],
-                    "parallel_seconds": parallel["seconds"],
-                    "speedup": single["seconds"] / parallel["seconds"],
+                    "requested_seconds": requested["seconds"],
+                    "parallel_seconds": requested["seconds"],
+                    "requested_device_count": len(devices),
+                    "speedup": single["seconds"] / requested["seconds"],
                     "losses": {mode: result["losses"] for mode, result in outcomes.items()},
                     "grad_norm": {mode: result["grad_norm"] for mode, result in outcomes.items()},
                     "used_lrs": {mode: result["used_lrs"] for mode, result in outcomes.items()},
@@ -403,29 +431,29 @@ def benchmark(args, report):
                 atomic_json(args.out, report)
                 raise RuntimeError(f"Exact training equivalence failed at pair {pair_number}; see {args.out}")
             boundary = single["snapshot"]
-            del outcomes, single, parallel, batches
+            del outcomes, single, requested, batches
     report["frozen_backbone_digest_after"] = state_digest(model.backbone)
     report["frozen_backbone_unchanged"] = (
         report["frozen_backbone_digest_before"] == report["frozen_backbone_digest_after"])
     measurements = [pair for pair in report["pairs"] if pair["phase"] == "measurement"]
     single_times = [pair["single_seconds"] for pair in measurements]
-    parallel_times = [pair["parallel_seconds"] for pair in measurements]
-    median_single, median_parallel = statistics.median(single_times), statistics.median(parallel_times)
-    speedup = median_single / median_parallel
-    faster = speedup > args.minimum_speedup
-    report.update(single_seconds=single_times, parallel_seconds=parallel_times,
-                  median_single_seconds=median_single, median_parallel_seconds=median_parallel,
+    requested_times = [pair["requested_seconds"] for pair in measurements]
+    median_single, median_requested = statistics.median(single_times), statistics.median(requested_times)
+    speedup = median_single / median_requested
+    report.update(single_seconds=single_times, requested_seconds=requested_times,
+                  parallel_seconds=requested_times,
+                  median_single_seconds=median_single, median_requested_seconds=median_requested,
+                  median_parallel_seconds=median_requested,
                   median_speedup=speedup,
                   paired_median_speedup=statistics.median(pair["speedup"] for pair in measurements),
-                  steady_state_seconds_saved_per_update=median_single - median_parallel,
+                  steady_state_seconds_saved_per_update=median_single - median_requested,
                   executor_startup_break_even_updates=(
-                      report["parallel_executor_startup_seconds"] / (median_single - median_parallel)
-                      if median_single > median_parallel else None))
-    ready = faster and report["frozen_backbone_unchanged"]
-    report["acceptance"] = {"exact_training": True, "frozen_backbone_unchanged": report["frozen_backbone_unchanged"],
-                            "minimum_speedup_exclusive": args.minimum_speedup,
-                            "faster": faster, "ready_to_apply": ready,
-                            "measured_pairs": len(measurements)}
+                      report["parallel_executor_startup_seconds"] / (median_single - median_requested)
+                      if acceleration_required and median_single > median_requested else None))
+    report["acceptance"] = _acceptance(
+        device_count=len(devices), speedup=speedup, minimum_speedup=args.minimum_speedup,
+        frozen_unchanged=report["frozen_backbone_unchanged"], measured_pairs=len(measurements))
+    ready = report["acceptance"]["ready_to_apply"]
     report["status"] = "passed" if ready else "failed_speed_or_frozen_state_gate"
     atomic_json(args.out, report)
     if not ready:
@@ -435,10 +463,12 @@ def benchmark(args, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=ROOT / "configs/experiment/synthetic_full160.yaml")
-    parser.add_argument("--devices", nargs="+", default=["cuda:4", "cuda:6"])
+    parser.add_argument("--devices", nargs="+", default=["cuda:4", "cuda:6"],
+                        help="One or more explicit CUDA devices; one device checks placement, multiple devices also require acceleration")
     parser.add_argument("--steps", type=int, default=3, help="Measured paired optimizer updates (minimum 3)")
     parser.add_argument("--warmup", type=int, default=1, help="Untimed-for-summary warmup pairs (minimum 1)")
-    parser.add_argument("--minimum-speedup", type=float, default=1.0)
+    parser.add_argument("--minimum-speedup", type=float, default=1.0,
+                        help="Exclusive speed gate for two or more requested devices")
     parser.add_argument("--set", action="append", default=[], dest="overrides", metavar="KEY=VALUE")
     parser.add_argument("--out", type=Path, default=ROOT / "artifacts/target_parallel_gpu4_gpu6.json")
     args = parser.parse_args()

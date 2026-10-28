@@ -1,6 +1,6 @@
 """Target parallelism with the single-device floating-point accumulation order.
 
-Only frozen PFN tasks run on the second device. The original temporal graph,
+Only frozen PFN tasks run on worker devices. The original temporal graph,
 sampler, optimizer, validation and checkpoints remain on the primary device.
 Each worker chunk returns its own common-X gradients: reducing a worker's
 chunks first would change FP32 addition order and the training trajectory.
@@ -90,32 +90,35 @@ def _worker(connection, backbone_config, state, device_name, settings):
 
 
 class TargetParallelExecutor:
-    """Persistent two-device frozen-PFN executor; use as a context manager.
+    """One ordinary device, or persistent frozen-PFN workers on N devices.
 
-    CUDA devices must be distinct and match in hardware. Two CPU devices are
-    accepted only for debug_ridge process/equivalence tests. Original chunk
-    boundaries are preserved, including chunks crossing episode boundaries.
+    Multi-GPU devices must be distinct and match in hardware. Repeated CPU
+    devices are accepted only for debug_ridge tests. Original chunk boundaries
+    and accumulation order are preserved, including across episode boundaries.
     """
 
     def __init__(self, model, devices, *, startup_timeout=180.0):
         self.model = model
         self.devices = tuple(torch.device(value) for value in devices)
-        self._process = None
-        self._connection = None
+        self._processes = []
+        self._connections = []
         self._reader = None
         self._closed = False
-        if len(self.devices) != 2:
-            raise ValueError('Target parallelism requires exactly two devices')
-        primary = next(model.parameters()).device
-        if self.devices[0] != primary:
+        if not self.devices:
+            raise ValueError('At least one target device is required')
+        if self.devices[0] != next(model.parameters()).device:
             raise ValueError('First target device must match the model/primary device')
+        if len(self.devices) == 1:
+            # Placement only: all backends/policies supported by the ordinary
+            # backward remain available, and no process or thread is created.
+            return
         if all(device.type == 'cpu' for device in self.devices):
             if not model.backbone.debug_only:
                 raise ValueError('CPU target parallelism is only for debug_ridge tests')
         elif any(device.type != 'cuda' or device.index is None for device in self.devices):
             raise ValueError('Target parallelism requires explicit CUDA device indices')
         else:
-            if self.devices[0] == self.devices[1]:
+            if len(set(self.devices)) != len(self.devices):
                 raise ValueError('Target devices must be distinct GPUs')
             properties = [torch.cuda.get_device_properties(device) for device in self.devices]
             if any((p.name, p.major, p.minor) != (properties[0].name, properties[0].major, properties[0].minor)
@@ -127,8 +130,6 @@ class TargetParallelExecutor:
             raise ValueError('Target parallelism requires a scalar-task PFN')
         if not any(parameter.requires_grad for parameter in model.feature_generator.parameters()):
             raise ValueError('Target parallelism requires trainable temporal features')
-        # Standard LimiX fixes per-forward feature randomness and disables
-        # dropout. Other stochastic backbones need a separate RNG contract.
         if not model.backbone.debug_only and model.cfg['backbone']['name'] != 'limix':
             raise ValueError('Target parallelism supports LimiX or debug_ridge only')
         settings = dict(threads=torch.get_num_threads(),
@@ -140,39 +141,45 @@ class TargetParallelExecutor:
                         cudnn_benchmark=torch.backends.cudnn.benchmark,
                         cudnn_deterministic=torch.backends.cudnn.deterministic)
         context = mp.get_context('spawn')
-        parent, child = context.Pipe()
-        self._connection = parent
-        self._process = context.Process(target=_worker, args=(
-            child, deepcopy(model.cfg['backbone']),
-            {key: _array(value) for key, value in model.backbone.state_dict().items()},
-            str(self.devices[1]), settings), daemon=True)
+        state = {key: _array(value) for key, value in model.backbone.state_dict().items()}
         try:
-            self._process.start()
-            child.close()
-            kind, value = self._receive(timeout=startup_timeout)
-            if kind != 'ready':
-                raise RuntimeError(f'Unexpected target worker startup message: {kind}: {value}')
-            self._reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='target-results')
+            for device in self.devices[1:]:
+                parent, child = context.Pipe()
+                process = context.Process(target=_worker, args=(
+                    child, deepcopy(model.cfg['backbone']), state, str(device), settings), daemon=True)
+                self._connections.append(parent)
+                self._processes.append(process)
+                try:
+                    process.start()
+                finally:
+                    child.close()
+            for index in range(len(self._processes)):
+                kind, value = self._receive(index, timeout=startup_timeout)
+                if kind != 'ready':
+                    raise RuntimeError(f'Unexpected target worker startup message: {kind}: {value}')
+            self._reader = ThreadPoolExecutor(max_workers=len(self._processes), thread_name_prefix='target-results')
         except BaseException:
-            child.close()
             self.close()
             raise
 
-    def _receive(self, timeout=None):
+    def _receive(self, index, timeout=None):
         deadline = time.monotonic() + timeout if timeout is not None else None
+        connection, process = self._connections[index], self._processes[index]
         while True:
+            if self._closed:
+                raise RuntimeError('Target executor is closed')
             try:
-                if self._connection.poll(0.2):
-                    kind, value = self._connection.recv()
+                if connection.poll(0.2):
+                    kind, value = connection.recv()
                     if kind == 'error':
-                        raise RuntimeError(f'Target worker failed:\n{value}')
+                        raise RuntimeError(f'Target worker {index + 1} failed:\n{value}')
                     return kind, value
-            except (EOFError, OSError) as exc:
+            except (EOFError, OSError, ValueError) as exc:
                 raise RuntimeError('Target worker connection closed unexpectedly') from exc
-            if not self._process.is_alive():
-                raise RuntimeError(f'Target worker exited with code {self._process.exitcode}')
+            if not process.is_alive():
+                raise RuntimeError(f'Target worker {index + 1} exited with code {process.exitcode}')
             if deadline is not None and time.monotonic() >= deadline:
-                raise RuntimeError('Timed out starting target worker')
+                raise RuntimeError(f'Timed out starting target worker {index + 1}')
 
     def backward(self, batch, *, target_chunk_size, loss_divisor=1.0):
         if self._closed:
@@ -183,22 +190,25 @@ class TargetParallelExecutor:
             self.close()
             raise
 
-    def _collect(self, ranges):
+    def _collect(self, index, ranges):
         # Drain while the primary GPU computes. A synchronous send/recv after
         # the primary half would block the worker on the small OS pipe buffer
         # and serialize almost the entire second half.
         results = []
         for expected_start, _ in ranges:
-            kind, value = self._receive()
+            kind, value = self._receive(index)
             if kind != 'chunk' or value[0] != expected_start:
                 raise RuntimeError('Target worker changed canonical chunk order')
             results.append(value)
-        kind, memory = self._receive()
+        kind, memory = self._receive(index)
         if kind != 'done':
             raise RuntimeError('Target worker did not complete all chunks')
         return results, memory
 
     def _backward(self, batch, *, target_chunk_size, loss_divisor):
+        for index, process in enumerate(self._processes):
+            if not process.is_alive():
+                raise RuntimeError(f'Target worker {index + 1} exited with code {process.exitcode}')
         b, h, c = _check_training_contract(self.model, batch)
         if batch.inputs.z_context.device != self.devices[0]:
             raise ValueError('Batch must be on the primary target device')
@@ -207,11 +217,17 @@ class TargetParallelExecutor:
         if not math.isfinite(loss_divisor) or loss_divisor <= 0:
             raise ValueError('loss_divisor must be positive and finite')
         chunk_size = int(target_chunk_size)
-        self.model.backbone.check_task_batch(min(b * c, chunk_size), batch.inputs.z_context.shape[1])
         ranges = [(start, min(b*c, start+chunk_size)) for start in range(0, b*c, chunk_size)]
-        if len(ranges) < 2:
-            return full_target_backward(self.model, batch, target_chunk_size=chunk_size,
-                                        loss_divisor=loss_divisor)
+        active = min(len(self.devices), len(ranges))
+        if active == 1:
+            loss, report = full_target_backward(self.model, batch, target_chunk_size=chunk_size,
+                                                loss_divisor=loss_divisor)
+            report.update(devices=[str(device) for device in self.devices],
+                          active_devices=[str(self.devices[0])],
+                          chunks_per_device=[report['target_chunks'], *([0] * (len(self.devices)-1))],
+                          ordered_chunk_accumulation=True, worker_memory=[])
+            return loss, report
+        self.model.backbone.check_task_batch(min(b * c, chunk_size), batch.inputs.z_context.shape[1])
         features, normalized, stats = self.model.make_features(batch.inputs)
         originals = (features.x_context, features.x_query)
         if not all(value.requires_grad for value in originals):
@@ -219,17 +235,28 @@ class TargetParallelExecutor:
         leaves = tuple(value.detach().requires_grad_(True) for value in originals)
         truth = _target_truth(batch, stats)
         denominator = b*h*c
-        split = (len(ranges) + 1)//2
-        try:
-            self._connection.send((*(_array(value) for value in (*leaves, normalized, truth)),
-                                   denominator, loss_divisor, chunk_size, ranges[split:]))
-        except (EOFError, OSError) as exc:
-            raise RuntimeError('Target worker connection closed unexpectedly') from exc
-        pending = self._reader.submit(self._collect, ranges[split:])
+        # Distribute whole canonical chunks in contiguous, balanced ranges.
+        # Extra devices stay idle when a microbatch has fewer chunks than GPUs.
+        quotient, remainder = divmod(len(ranges), active)
+        sizes = [quotient + (index < remainder) for index in range(active)]
+        partitions, cursor = [], 0
+        for size in sizes:
+            partitions.append(ranges[cursor:cursor+size])
+            cursor += size
+        payload = tuple(_array(value) for value in (*leaves, normalized, truth))
+        pending = []
+        for index, partition in enumerate(partitions[1:]):
+            try:
+                self._connections[index].send((*payload, denominator, loss_divisor, chunk_size, partition))
+            except (EOFError, OSError) as exc:
+                raise RuntimeError('Target worker connection closed unexpectedly') from exc
+            # Each worker is drained independently while the primary computes;
+            # waiting for an earlier worker must not stall later GPU work.
+            pending.append(self._reader.submit(self._collect, index, partition))
         squared_error_sum = batch.target.new_zeros(())
         for start, stop, prediction in self.model.backbone.iter_task_predictions(
                 leaves[0], normalized.detach(), leaves[1], task_chunk_size=chunk_size,
-                checkpoint_tasks=False, task_stop=ranges[split-1][1]):
+                checkpoint_tasks=False, task_stop=partitions[0][-1][1]):
             if prediction.shape != truth[start:stop].shape:
                 raise RuntimeError('Scalar PFN output shape violates target-task contract')
             chunk_sum = (prediction - truth[start:stop]).square().sum()
@@ -238,16 +265,19 @@ class TargetParallelExecutor:
             squared_error_sum.add_(chunk_sum.detach())
             (chunk_sum/(denominator*loss_divisor)).backward()
             del prediction, chunk_sum
-        results, worker_memory = pending.result()
-        for value in results:
-            _, chunk_sum, *gradients = value
-            squared_error_sum.add_(torch.from_numpy(chunk_sum).to(squared_error_sum))
-            for leaf, gradient in zip(leaves, gradients):
-                if leaf.grad is None:
-                    raise RuntimeError('Missing primary common-X gradient')
-                # Match AccumulateGrad's in-place addition once per original
-                # chunk. Never pre-sum or average contributions on the worker.
-                leaf.grad.add_(torch.from_numpy(gradient).to(leaf))
+        worker_memory = []
+        # Futures can finish in any order, but apply their individual chunk
+        # results in original target order. Never reduce worker-local sums.
+        for future in pending:
+            results, memory = future.result()
+            worker_memory.append(memory)
+            for value in results:
+                _, chunk_sum, *gradients = value
+                squared_error_sum.add_(torch.from_numpy(chunk_sum).to(squared_error_sum))
+                for leaf, gradient in zip(leaves, gradients):
+                    if leaf.grad is None:
+                        raise RuntimeError('Missing primary common-X gradient')
+                    leaf.grad.add_(torch.from_numpy(gradient).to(leaf))
         gradients = tuple(leaf.grad for leaf in leaves)
         if not all(value is not None and torch.isfinite(value).all() for value in gradients):
             raise FloatingPointError('Non-finite common-X gradients')
@@ -262,8 +292,10 @@ class TargetParallelExecutor:
             input_grad_norm=dict(context=float(gradients[0].norm()), query=float(gradients[1].norm())),
             input_grad_finite=True, module_gradients=modules, backbone_gradients=backbone,
             backbone_parameter_gradients_absent=all(p.grad is None for p in self.model.backbone.parameters()),
-            execution='two-device PFN targets; original chunk accumulation order; generator once',
+            execution='N-device PFN targets; original chunk accumulation order; generator once',
             devices=[str(device) for device in self.devices], ordered_chunk_accumulation=True,
+            active_devices=[str(device) for device in self.devices[:active]],
+            chunks_per_device=[*sizes, *([0] * (len(self.devices)-active))],
             worker_memory=worker_memory,
             debug_only=bool(self.model.backbone.debug_only))
 
@@ -271,17 +303,17 @@ class TargetParallelExecutor:
         if self._closed:
             return
         self._closed = True
-        if self._connection is not None:
-            self._connection.close()
-        if self._process is not None and self._process.pid is not None:
-            # Closing a pipe also interrupts a blocked result send. Termination
-            # handles a worker still inside a long CUDA task after a parent error.
-            if self._process.is_alive():
-                self._process.terminate()
-            self._process.join(timeout=10)
-            if self._process.is_alive():
-                self._process.kill()
-                self._process.join(timeout=5)
+        for connection in self._connections:
+            connection.close()
+        started = [process for process in self._processes if process.pid is not None]
+        for process in started:
+            if process.is_alive():
+                process.terminate()
+        for process in started:
+            process.join(timeout=10)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=5)
         if self._reader is not None:
             self._reader.shutdown(wait=True, cancel_futures=True)
 

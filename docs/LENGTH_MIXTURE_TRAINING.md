@@ -61,36 +61,62 @@ python scripts/synthetic_experiments.py check-config \
   --length-pairs 96-96 256-96 672-192
 ```
 
-## GPU 4·6에서 하나의 길이 혼합 학습
+## GPU 개수를 선택하는 길이 혼합 학습
 
-기존 길이 설정에 `--target-devices cuda:4 cuda:6`을 추가하면 됩니다.
+기존 길이 설정에 `--target-devices`로 사용할 GPU를 나열합니다.
+`cuda:4`는 한 장, `cuda:4 cuda:6`은 두 장,
+`cuda:4 cuda:6 cuda:7`은 세 장을 사용합니다. 첫 장치가 primary입니다.
 각 microbatch의 L/H, 채널 선택, noise와 sampler 순서, accumulation, scheduler,
 optimizer 업데이트 횟수는 단일 GPU 실행과 같습니다. 각 GPU가 기존 target
 chunk를 나눠 계산하고, primary GPU는 원래 chunk 순서로 loss와 gradient를
 누적합니다. 길이마다 feature graph는 한 번 만들며 validation과 checkpoint는
-primary GPU에서 처리합니다. Frozen LimiX와 trainable feature generator 조합을
-지원하며, trainable PFN 및 MLP/plugin은 기존 단일 GPU 경로를 유지합니다.
+primary GPU에서 처리합니다. 여러 GPU는 frozen LimiX와 trainable feature
+generator 조합을 지원합니다. 한 장만 지정하면 trainable PFN 및 MLP/plugin을
+포함한 기존 단일 GPU 경로로 실행됩니다. 옵션을 생략하면 기존 `--device`와
+`run.device`를 사용합니다. 여러 장치는 서로 다른 GPU여야 하고 하드웨어가
+같아야 합니다. GPU 개수에 비례하는 속도 향상은 보장하지 않으며 실제 설정으로
+측정해야 합니다.
+
+가변 GPU 구현은 CPU 장치 수 1·2·3·4개와 N→1→N 재개를 포함한 전체 테스트
+499개를 통과했습니다. 실제 GPU 한 장(4)과 세 장(4·6·7)에서도 다섯 길이
+조합의 학습 상태가 단일 GPU와 정확히 일치했습니다. C7·C10 검증 설정에서
+세 장의 측정 중앙값은 약 2.40배 빨랐습니다. 설정과 결과는
+[가변 장치 검증 기록](../artifacts/target_parallel_variable_devices_verification_20261028.json)에
+보관했습니다.
 
 ```bash
+# GPU 한 장
+python scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full40_lengths.yaml \
+  --target-devices cuda:4 \
+  --run runs/synthetic/lengths_both_gpu4 --max-updates 1000
+
+# GPU 두 장
 python scripts/synthetic_experiments.py train \
   --config configs/experiment/synthetic_full40_lengths.yaml \
   --target-devices cuda:4 cuda:6 \
   --run runs/synthetic/lengths_both_gpu46 --max-updates 1000
+
+# GPU 세 장
+python scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full40_lengths.yaml \
+  --target-devices cuda:4 cuda:6 cuda:7 \
+  --run runs/synthetic/lengths_both_gpu467 --max-updates 1000
 
 # 동일 설정을 상속하는 GPU 4·6 preset
 python scripts/synthetic_experiments.py train \
   --config configs/experiment/synthetic_full40_lengths_gpu46.yaml \
   --run runs/synthetic/lengths_both_gpu46 --max-updates 1000
 
-# 기존 길이 분포·sampler·AdamW·scheduler 상태를 유지하며 재개
+# 기존 길이 분포·sampler·AdamW·scheduler 상태를 유지하며 GPU 개수를 바꿔 재개
 python scripts/synthetic_experiments.py train \
   --run runs/synthetic/lengths_both_gpu46 \
   --resume runs/synthetic/lengths_both_gpu46/last.pt \
-  --target-devices cuda:4 cuda:6 --max-updates 2000
+  --target-devices cuda:4 cuda:6 cuda:7 --max-updates 2000
 ```
 
-GPU 번호는 `CUDA_VISIBLE_DEVICES`에 상대적입니다. 환경변수가 `4,6`이면
-`--target-devices cuda:0 cuda:1`로 지정합니다. 길이 분포를 변경하는 경우는
+GPU 번호는 `CUDA_VISIBLE_DEVICES`에 상대적입니다. 환경변수가 `4,6,7`이면
+`--target-devices cuda:0 cuda:1 cuda:2`로 지정합니다. 길이 분포를 변경하는 경우는
 아래의 기존 `--init-from` 규칙을 그대로 따릅니다. 장치 배치만 바꾸는 것은
 같은 run에서 `--resume`으로 가능합니다.
 

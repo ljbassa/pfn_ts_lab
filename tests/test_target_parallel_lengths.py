@@ -23,7 +23,8 @@ ROOT = Path(__file__).parents[1]
 PAIRS = [[4, 3], [7, 2], [4, 5]]
 
 
-def test_varying_lengths_channels_and_equal_microbatch_weighting_are_exact():
+@pytest.mark.parametrize('device_count', [2, 3, 4])
+def test_varying_lengths_channels_and_equal_microbatch_weighting_are_exact(device_count):
     torch.manual_seed(813)
     reference = debug_model(dropout=0.2)
     parallel = deepcopy(reference)
@@ -36,7 +37,7 @@ def test_varying_lengths_channels_and_equal_microbatch_weighting_are_exact():
     frozen = state_digest(reference.backbone)
     lengths = [(4, 9, 3), (9, 2, 7), (7, 4, 5)]
     unequal_weighting_observed = False
-    with TargetParallelExecutor(parallel, ['cpu', 'cpu']) as executor:
+    with TargetParallelExecutor(parallel, ['cpu'] * device_count) as executor:
         for update in range(3):
             # Unequal H and C must still contribute one equally weighted mean
             # per microbatch, rather than weighting the long forecast more.
@@ -149,6 +150,32 @@ def test_length_schedule_resume_single_parallel_single_is_exact(
     assert actual['scheduler']['last_update'] == 4
     assert actual['scheduler']['end_update'] == 4
     assert active_pids() == initial_pids
+    assert _history(resumed_dir / 'history.csv') == _history(reference_dir / 'history.csv')
+    assert actual['throughput']['microbatches'] == 8
+    assert actual['throughput']['corpus_exposure']['microbatches_per_length_pair'].keys() == {
+        f'{l}-{h}' for l, h in PAIRS}
+
+
+@pytest.mark.parametrize('device_count', [3, 4])
+def test_length_schedule_resume_n_single_n_is_exact(
+        tmp_path, length_parallel_config, device_count):
+    cfg = length_parallel_config
+    cfg['data']['channel_mix'] = [10, 20]
+    reference_dir = tmp_path / 'continuous'
+    runner.train(cfg, reference_dir)
+    expected = checkpoints.read(reference_dir / 'last.pt')
+    initial_pids = active_pids()
+    resumed_dir = tmp_path / 'resumed'
+    for max_updates, devices in ((1, ['cpu'] * device_count),
+                                  (3, ['cpu']), (4, ['cpu'] * device_count)):
+        cfg['training']['max_updates'] = max_updates
+        cfg['run']['target_devices'] = devices
+        runner.train(cfg, resumed_dir,
+                     resume=None if max_updates == 1 else resumed_dir / 'last.pt')
+        assert active_pids() == initial_pids
+    actual = checkpoints.read(resumed_dir / 'last.pt')
+    _assert_same_training(actual, expected)
+    assert actual['scheduler']['last_update'] == actual['scheduler']['end_update'] == 4
     assert _history(resumed_dir / 'history.csv') == _history(reference_dir / 'history.csv')
     assert actual['throughput']['microbatches'] == 8
     assert actual['throughput']['corpus_exposure']['microbatches_per_length_pair'].keys() == {
