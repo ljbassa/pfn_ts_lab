@@ -33,7 +33,7 @@ class DebugAllFeatureBackbone(ScalarBackbone):
         self.scale = nn.Parameter(torch.tensor(0.5))
         self.feature_seed = 194
 
-    def forward(self, xc, yc, xq):
+    def forward_scalar(self, xc, yc, xq):
         check_contract(xc, yc, xq)
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(self.feature_seed)
@@ -151,24 +151,25 @@ def test_microbatch_gradient_accumulation_matches_full_batch_and_exact_last_chun
         torch.testing.assert_close(parameter_b.grad, parameter_a.grad, atol=3e-6, rtol=2e-4)
 
 
-def test_full160_keeps_all649_features_and_targets_without_real_csv(tmp_path):
+@pytest.mark.parametrize('channels', [20, 40, 80, 160])
+def test_full_profile_keeps_all_features_and_targets_without_real_csv(tmp_path, channels, monkeypatch):
     torch.manual_seed(42)
     model = debug_model()
-    batch = synthetic_batch(channels=160, batch_size=1, lookback=4, horizon=3)
+    batch = synthetic_batch(channels=channels, batch_size=1, lookback=4, horizon=3)
     frozen_digest = state_digest(model.backbone)
     feature_sizes = []
     targets = []
-    def collect_task_shape(_, args):
-        feature_sizes.append(args[0].shape[-1])
-        targets.append(args[0].shape[0])
-    hook = model.backbone.register_forward_pre_hook(collect_task_shape)
-    try:
-        loss, report = full_target_backward(model, batch, target_chunk_size=13)
-    finally:
-        hook.remove()
+    scalar_forward = model.backbone.forward_scalar
+    def collect_task_shape(xc, yc, xq):
+        feature_sizes.append(xc.shape[-1])
+        targets.append(xc.shape[0])
+        return scalar_forward(xc, yc, xq)
+    monkeypatch.setattr(model.backbone, 'forward_scalar', collect_task_shape)
+    loss, report = full_target_backward(model, batch, target_chunk_size=13)
     assert torch.isfinite(torch.tensor(loss))
-    assert set(feature_sizes) == {649} and sum(targets) == 160 and targets[-1] == 4
-    assert report['target_coverage'] == '160/160' and report['target_elements'] == 480
+    assert set(feature_sizes) == {9 + 4 * channels} and sum(targets) == channels
+    assert targets[-1] == channels % 13
+    assert report['target_coverage'] == f'{channels}/{channels}' and report['target_elements'] == 3 * channels
     assert report['input_grad_norm']['context'] > 0 and report['input_grad_norm']['query'] > 0
     for component in ['value_embedding', 'time_embedding', 'temporal', 'cross_attention', 'projection']:
         gradients = [p.grad for p in getattr(model.feature_generator, component).parameters()]
@@ -185,7 +186,7 @@ def test_identical_parameter_state_strict_load_supports_160_7_1_16_channels(tmp_
     torch.save(model.state_dict(), path)
     state = torch.load(path, weights_only=True)
     initial_digest = state_digest(model)
-    for channels in [160, 7, 1, 16]:
+    for channels in [160, 80, 40, 20, 7, 1, 16]:
         restored = debug_model().eval()
         restored.load_state_dict(state, strict=True)
         batch = synthetic_batch(channels, batch_size=1, lookback=4, horizon=3)
@@ -258,11 +259,12 @@ def test_reject_invalid_loss_divisor(divisor):
         full_target_backward(debug_model(), synthetic_batch(), target_chunk_size=3, loss_divisor=divisor)
 
 
-def test_reject_unfrozen_pfn_or_disabled_autograd():
+def test_accept_trainable_pfn_and_reject_disabled_autograd():
     model = debug_model()
     model.backbone.configure_policy('full')
-    with pytest.raises(ValueError, match='frozen'):
-        full_target_backward(model, synthetic_batch(), target_chunk_size=3)
+    _, report = full_target_backward(model, synthetic_batch(), target_chunk_size=3)
+    assert model.backbone.scale.grad is not None
+    assert not report['backbone_parameter_gradients_absent']
     model.backbone.configure_policy('frozen')
     with torch.no_grad(), pytest.raises(RuntimeError, match='autograd'):
         full_target_backward(model, synthetic_batch(), target_chunk_size=3)
@@ -280,11 +282,15 @@ def test_differentiable_observed_values_do_not_reuse_shared_label_graph_per_chun
     assert batch.target.grad is None  # Future truth is loss data, never an input.
 
 
-def test_legacy_native_batch_axis_mask_guard_preserves_every_target_with_small_chunks():
+def test_legacy_native_batch_axis_mask_guard_preserves_every_target_with_small_chunks(monkeypatch):
+    from pfn_ts.backbones.limix import LimiXBackbone
+
     model = debug_model()
-    # Emulate only the native capability marker; the CPU debug backbone remains
-    # explicitly labelled.  Verify safe chunking covers all160 targets unchanged.
+    # Exercise the native guard on the CPU fixture, without loading real PFN weights.
+    # Verify safe chunking covers all160 targets unchanged.
     model.backbone._regression_task_type = 'reg'
+    monkeypatch.setattr(model.backbone, 'check_task_batch',
+                        LimiXBackbone.check_task_batch.__get__(model.backbone))
     batch = synthetic_batch(channels=160, batch_size=1, lookback=4, horizon=3)
     with pytest.raises(ValueError, match='task-batch axis'):
         full_target_backward(model, batch, target_chunk_size=5)

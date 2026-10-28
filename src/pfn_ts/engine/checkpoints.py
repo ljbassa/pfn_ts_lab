@@ -23,9 +23,16 @@ def cpu_state(module):
     return {k:v.detach().cpu().clone() for k,v in module.state_dict().items()}
 
 
+def needs_backbone_state(model, cfg):
+    """Only an unchanged, reproducible pretrained/debug backend can be omitted."""
+    return (cfg['policy']['mode'] != 'frozen' or
+            cfg['backbone']['name'] not in ('limix', 'debug_ridge') or
+            getattr(model, '_persist_backbone_state', False))
+
+
 def save_checkpoint(path,model,cfg,table,*,epoch,step,best_metric,bad_epochs,optimizer=None,phase='trained'):
     state={'format_version':1,'config':cfg,'feature_state':cpu_state(model.feature_generator),
-           'backbone_state':None if cfg['policy']['mode']=='frozen' else cpu_state(model.backbone),
+           'backbone_state':cpu_state(model.backbone) if needs_backbone_state(model,cfg) else None,
            'backbone_identity':model.backbone.identity(),'backbone_current_digest':state_digest(model.backbone),
            'data_manifest':table.manifest(),'epoch':epoch,'step':step,'best_metric':best_metric,
            'bad_epochs':bad_epochs,'phase':phase,'rng':capture_rng(),
@@ -54,5 +61,6 @@ def restore_model(model,data,table):
     model.feature_generator.load_state_dict(data['feature_state'],strict=True)
     if data['backbone_state'] is not None:
         model.backbone.load_state_dict(data['backbone_state'],strict=True)
+        model._persist_backbone_state=True
     if state_digest(model.backbone)!=data['backbone_current_digest']:
         raise RuntimeError('Backbone parameter/state hash does not match the saved run')

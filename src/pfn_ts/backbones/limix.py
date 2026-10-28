@@ -132,7 +132,15 @@ class LimiXBackbone(ScalarBackbone):
             for idx in devices: torch.cuda.default_generators[idx].manual_seed(self.feature_seed)
             yield
 
-    def forward(self,xc,yc,xq):
+    def check_task_batch(self, task_batch, lookback):
+        # Legacy native cores mask labels along the task-batch axis. Keep each
+        # internal chunk within L so every observed context label is preserved.
+        if self._regression_task_type == 'reg' and task_batch > lookback:
+            raise ValueError('Legacy native LimiX masks labels along the task-batch axis: '
+                             'target_chunk_size/task_chunk_size must not exceed observed lookback. '
+                             'Use smaller target chunks; all channels/features/targets remain included.')
+
+    def forward_scalar(self,xc,yc,xq):
         check_contract(xc,yc,xq)
         self._set_safe_forward_mode()
         B,L,P=xc.shape;H=xq.shape[1]

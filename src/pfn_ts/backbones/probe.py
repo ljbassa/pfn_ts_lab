@@ -19,8 +19,9 @@ def main():
         torch.manual_seed(87)
         xc=torch.randn(1,16,7,device=a.device,requires_grad=True)
         xq=torch.randn(1,8,7,device=a.device,requires_grad=True)
-        yc=torch.randn(1,16,device=a.device)
+        yc=torch.randn(1,16,2,device=a.device)
         pred=model(xc,yc,xq)
+        if pred.shape!=(1,8,2): raise RuntimeError(f'Invalid multi-output shape: {tuple(pred.shape)}')
         gx,gq=torch.autograd.grad(pred.square().mean(),[xc,xq])
         if not torch.isfinite(gx).all() or not torch.isfinite(gq).all() or gx.norm()==0 or gq.norm()==0:
             raise RuntimeError('Invalid input gradient')

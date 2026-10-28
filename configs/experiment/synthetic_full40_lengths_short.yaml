@@ -1,0 +1,8 @@
+includes:
+  - synthetic_full40_lengths.yaml
+data:
+  length_mode: short
+run:
+  output_dir: runs/synthetic/full40_lengths_short_s0
+training:
+  grad_accum_steps: 3

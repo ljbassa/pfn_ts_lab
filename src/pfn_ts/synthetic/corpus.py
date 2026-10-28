@@ -1,7 +1,7 @@
 """Uncapped, streaming TimePFN corpus adapter; never reads a real CSV.
 
 Correlated rows are flattened channel-major MTS. Independent rows are *base
-univariate GPs*, grouped with the upstream overlapping 160-row/stride-20 adapter.
+univariate GPs*, grouped with the chosen channel count and upstream stride 20.
 These layouts intentionally use different storage and indexing.
 """
 from __future__ import annotations
@@ -105,8 +105,8 @@ def import_arrow(correlated_files, independent_files, out, *, origin,
         raise FileExistsError(out)
     if max_series is not None or max_channels is not None:
         raise ValueError('Fresh full corpus forbids max_series/max_channels caps')
-    if channels != 160:
-        raise ValueError('Fresh corpus requires all 160 channels')
+    if channels not in (20, 40, 80, 160):
+        raise ValueError('Fresh corpus requires all generated channels: C=20, 40, 80 or 160')
     if origin == 'inspired_pilot' or origin not in {'author_corpus', 'official_generator_regenerated', 'test_fixture'}:
         raise ValueError('Unsupported origin: inspired pilot is not an official corpus')
     if origin == 'test_fixture' and not smoke:
@@ -124,7 +124,7 @@ def import_arrow(correlated_files, independent_files, out, *, origin,
         raise ValueError('Complete corpus requires correlated and independent sources')
     counts = {family: sum(_row_count(p) for p in pp) for family, pp in paths_by_family.items()}
     if counts['independent'] - int(independent_drop_last) < channels or counts['correlated'] < 1:
-        raise ValueError('Insufficient base rows for one 160-channel task')
+        raise ValueError(f'Insufficient base rows for one {channels}-channel task')
     if not smoke and purpose == 'train' and origin == 'author_corpus' and counts['correlated'] < 15000:
         raise ValueError('Reduced author corpus must use smoke; paper full correlated inventory is 15000')
     if not smoke and purpose == 'train' and origin == 'official_generator_regenerated' and (counts['correlated'] < 15000 or counts['independent'] < 20000):
@@ -151,7 +151,9 @@ def import_arrow(correlated_files, independent_files, out, *, origin,
     for family, pp in paths_by_family.items():
         n = counts[family]
         shape_tail = (length, channels) if family == 'correlated' else (length,)
-        item = {'layout': 'row=flattened[C,T]; storage[N,T,C]' if family == 'correlated' else 'row=univariate[T]; storage[N,T]; overlapping groups',
+        item = {'layout': ('row=flattened[C,T]; storage[N,T,C]' if family == 'correlated' else
+                           'row=univariate[T]; storage[N,T]; ' +
+                           ('overlapping groups' if independent_group_stride < channels else 'nonoverlapping groups')),
                 'original_rows': n, 'used_base_rows': n - int(independent_drop_last and family == 'independent'),
                 'group_stride': independent_group_stride if family == 'independent' else 1,
                 'dropped_last_base_row': bool(independent_drop_last and family == 'independent'),
@@ -278,8 +280,8 @@ class CorpusBank:
             raise ValueError('Strict synthetic corpus requires official origin')
         if m.get('source_revision') != PINNED_COMMIT or m.get('caps') != {'max_series': None, 'max_channels': None}:
             raise ValueError('Unpinned or capped corpus')
-        if m.get('channels') != 160 or set(m.get('families', {})) != set(FAMILIES):
-            raise ValueError('Both corpus families and all 160 channels required')
+        if m.get('channels') not in (20, 40, 80, 160) or set(m.get('families', {})) != set(FAMILIES):
+            raise ValueError('Both corpus families and all generated channels (C=20, 40, 80 or 160) required')
         if m.get('usage_profile') == 'full':
             holdout = m.get('validation_mode') == 'holdout_from_corpus'
             if holdout and (m.get('full_original_training_corpus_preserved') or not m.get('holdout', {}).get('parent_digest')):
@@ -290,7 +292,7 @@ class CorpusBank:
                     raise ValueError('Reduced-row corpus cannot be relabelled full; use explicit smoke')
         self.digest = sha256_file(self.root / 'manifest.json')
         self.channels, self.length, self.step_hours = int(m['channels']), int(m['length']), float(m['step_hours'])
-        if self.channels != 160 or self.length < 2 or not math.isfinite(self.step_hours) or self.step_hours <= 0:
+        if self.channels not in (20, 40, 80, 160) or self.length < 2 or not math.isfinite(self.step_hours) or self.step_hours <= 0:
             raise ValueError('Invalid corpus shape/time mapping')
         self.cache_shards = max(1, int(cache_shards))
         self._cache = OrderedDict()
@@ -335,7 +337,7 @@ class CorpusBank:
         if family == 'correlated':
             return self._row(family, int(trajectory))
         start = int(trajectory) * self.manifest['families'][family]['group_stride']
-        # Only one 160-channel task materializes. Groups may overlap *inside* split.
+        # Only one multichannel task materializes. Groups may overlap *inside* split.
         result = np.empty((self.length, self.channels), np.float32)
         for channel in range(self.channels):
             result[:, channel] = self._row(family, start + channel)
@@ -608,7 +610,7 @@ def holdout_from_corpus(bank, train_out, val_out, val_fraction=0.1, seed=910002)
         count = int(round(n * val_fraction))
         minimum = bank.channels if family == 'independent' else 1
         if count < minimum or n - count < minimum:
-            raise ValueError('Holdout must contain complete 160-channel groups in both splits')
+            raise ValueError(f'Holdout must contain complete {bank.channels}-channel groups in both splits')
         order = rng.permutation(n)
         splits[family] = {'train': np.sort(order[count:]), 'validation': np.sort(order[:count])}
     for purpose, out in zip(['train', 'validation'], paths):

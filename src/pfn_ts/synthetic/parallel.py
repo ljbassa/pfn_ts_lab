@@ -18,9 +18,9 @@ import traceback
 import torch
 
 from ..backbones.registry import build_backbone
-from ..engine.repro import gradient_summary
-from .optimization import (_check_native_task_batch, _check_training_contract,
-                           _target_tables, full_target_backward)
+from ..backbones.base import ScalarBackbone
+from .optimization import (_check_training_contract, _target_truth,
+                           _gradient_reports, full_target_backward)
 
 
 def _array(tensor):
@@ -52,18 +52,17 @@ def _worker(connection, backbone_config, state, device_name, settings):
                 break
             if device.type == 'cuda':
                 torch.cuda.reset_peak_memory_stats(device)
-            xc, xq, labels, truth, channels, denominator, divisor, ranges = request
+            xc, xq, normalized, truth, denominator, divisor, chunk_size, ranges = request
             leaves = tuple(torch.from_numpy(value).to(device).requires_grad_(True) for value in (xc, xq))
-            labels = torch.from_numpy(labels).to(device)
+            normalized = torch.from_numpy(normalized).to(device)
             truth = torch.from_numpy(truth).to(device)
-            for start, stop in ranges:
+            for start, stop, prediction in backbone.iter_task_predictions(
+                    leaves[0], normalized, leaves[1], task_chunk_size=chunk_size,
+                    checkpoint_tasks=False, task_start=ranges[0][0], task_stop=ranges[-1][1]):
                 # Reset only leaf gradients; PFN parameters stay frozen. This
                 # yields each canonical chunk's contribution before any summing.
                 for leaf in leaves:
                     leaf.grad = None
-                episode_ids = torch.arange(start, stop, device=device) // channels
-                prediction = backbone(leaves[0].index_select(0, episode_ids),
-                                      labels[start:stop], leaves[1].index_select(0, episode_ids))
                 if prediction.shape != truth[start:stop].shape:
                     raise RuntimeError('Scalar PFN output shape violates target-task contract')
                 chunk_sum = (prediction - truth[start:stop]).square().sum()
@@ -76,11 +75,11 @@ def _worker(connection, backbone_config, state, device_name, settings):
                 # lifetime hazards. The pipe bounds queued results/backpressure.
                 connection.send(('chunk', (start, _array(chunk_sum),
                                            *(_array(leaf.grad) for leaf in leaves))))
-                del prediction, chunk_sum, episode_ids
+                del prediction, chunk_sum
             connection.send(('done', dict(pid=os.getpid(), device=str(device),
                 peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
                 peak_reserved_bytes=torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None)))
-            del leaves, labels, truth
+            del leaves, normalized, truth
     except BaseException:
         try:
             connection.send(('error', traceback.format_exc()))
@@ -124,6 +123,10 @@ class TargetParallelExecutor:
                 raise ValueError('Exact target parallelism requires matching GPU hardware')
         if any(parameter.requires_grad for parameter in model.backbone.parameters()):
             raise ValueError('Target parallelism requires a frozen PFN')
+        if not isinstance(model.backbone, ScalarBackbone):
+            raise ValueError('Target parallelism requires a scalar-task PFN')
+        if not any(parameter.requires_grad for parameter in model.feature_generator.parameters()):
+            raise ValueError('Target parallelism requires trainable temporal features')
         # Standard LimiX fixes per-forward feature randomness and disables
         # dropout. Other stochastic backbones need a separate RNG contract.
         if not model.backbone.debug_only and model.cfg['backbone']['name'] != 'limix':
@@ -204,7 +207,7 @@ class TargetParallelExecutor:
         if not math.isfinite(loss_divisor) or loss_divisor <= 0:
             raise ValueError('loss_divisor must be positive and finite')
         chunk_size = int(target_chunk_size)
-        _check_native_task_batch(self.model, min(b * c, chunk_size), batch.inputs.z_context.shape[1])
+        self.model.backbone.check_task_batch(min(b * c, chunk_size), batch.inputs.z_context.shape[1])
         ranges = [(start, min(b*c, start+chunk_size)) for start in range(0, b*c, chunk_size)]
         if len(ranges) < 2:
             return full_target_backward(self.model, batch, target_chunk_size=chunk_size,
@@ -214,21 +217,19 @@ class TargetParallelExecutor:
         if not all(value.requires_grad for value in originals):
             raise RuntimeError('Temporal Xc/Xq detached before the two-stage VJP')
         leaves = tuple(value.detach().requires_grad_(True) for value in originals)
-        labels, truth = _target_tables(batch, normalized, stats)
+        truth = _target_truth(batch, stats)
         denominator = b*h*c
         split = (len(ranges) + 1)//2
         try:
-            self._connection.send((*(_array(value) for value in (*leaves, labels, truth)),
-                                   c, denominator, loss_divisor, ranges[split:]))
+            self._connection.send((*(_array(value) for value in (*leaves, normalized, truth)),
+                                   denominator, loss_divisor, chunk_size, ranges[split:]))
         except (EOFError, OSError) as exc:
             raise RuntimeError('Target worker connection closed unexpectedly') from exc
         pending = self._reader.submit(self._collect, ranges[split:])
         squared_error_sum = batch.target.new_zeros(())
-        for start, stop in ranges[:split]:
-            episode_ids = torch.arange(start, stop, device=normalized.device) // c
-            xc = leaves[0].index_select(0, episode_ids)
-            xq = leaves[1].index_select(0, episode_ids)
-            prediction = self.model.backbone(xc, labels[start:stop], xq)
+        for start, stop, prediction in self.model.backbone.iter_task_predictions(
+                leaves[0], normalized.detach(), leaves[1], task_chunk_size=chunk_size,
+                checkpoint_tasks=False, task_stop=ranges[split-1][1]):
             if prediction.shape != truth[start:stop].shape:
                 raise RuntimeError('Scalar PFN output shape violates target-task contract')
             chunk_sum = (prediction - truth[start:stop]).square().sum()
@@ -236,7 +237,7 @@ class TargetParallelExecutor:
                 raise FloatingPointError(f'Non-finite full-target loss at task range [{start},{stop})')
             squared_error_sum.add_(chunk_sum.detach())
             (chunk_sum/(denominator*loss_divisor)).backward()
-            del prediction, chunk_sum, xc, xq, episode_ids
+            del prediction, chunk_sum
         results, worker_memory = pending.result()
         for value in results:
             _, chunk_sum, *gradients = value
@@ -251,16 +252,15 @@ class TargetParallelExecutor:
         if not all(value is not None and torch.isfinite(value).all() for value in gradients):
             raise FloatingPointError('Non-finite common-X gradients')
         torch.autograd.backward(originals, gradients)
-        modules = gradient_summary(self.model.feature_generator)
-        if any(not entry['present'] or not entry['finite'] for entry in modules.values()):
-            raise FloatingPointError('Missing/non-finite trainable temporal-module gradient')
+        modules, backbone = _gradient_reports(self.model, strict_temporal=True)
         return float(squared_error_sum/denominator), dict(
             objective='context_normalized_mse', loss_divisor=float(loss_divisor),
             batch_size=b, horizon=h, channels=c, feature_count=int(originals[0].shape[-1]),
             target_chunk_size=chunk_size, target_chunks=len(ranges), target_tasks=b*c,
+            target_chunking_applied=True, output_mode='multi_output', scalar_task_core=True,
             target_elements=denominator, targets_per_episode=c, target_coverage=f'{c}/{c}',
             input_grad_norm=dict(context=float(gradients[0].norm()), query=float(gradients[1].norm())),
-            input_grad_finite=True, module_gradients=modules,
+            input_grad_finite=True, module_gradients=modules, backbone_gradients=backbone,
             backbone_parameter_gradients_absent=all(p.grad is None for p in self.model.backbone.parameters()),
             execution='two-device PFN targets; original chunk accumulation order; generator once',
             devices=[str(device) for device in self.devices], ordered_chunk_accumulation=True,

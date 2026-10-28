@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Audit exact full160 training equivalence and measure target parallelism.
+"""Audit exact synthetic training equivalence and measure target parallelism.
 
 Run from the repository root, with the normal LimiX training environment::
 
     python scripts/benchmark_target_parallel.py --devices cuda:4 cuda:6 \
         --steps 3 --warmup 1 --out artifacts/target_parallel_gpu4_gpu6.json
+
+The default retains the fixed full160 audit. For an existing length-mixture run,
+select its configuration with --config; its length/channel sampler and cosine
+schedule are preserved.
 
 Every pair starts from identical feature-generator, AdamW and RNG snapshots and
 uses the same frozen, actual-corpus episodes. The single-GPU result supplies the
@@ -47,7 +51,10 @@ from pfn_ts.engine.repro import (
 from pfn_ts.model import TemporalPFN
 from pfn_ts.synthetic.config import load_config
 from pfn_ts.synthetic.corpus import CorpusBank, ExhaustiveSampler
+from pfn_ts.synthetic.lengths import LengthMixtureSampler, resolve_length_pairs
+from pfn_ts.synthetic.mixed import MixedChannelSampler
 from pfn_ts.synthetic.optimization import full_target_backward
+from pfn_ts.synthetic.schedules import restore_scheduler
 
 
 def _cpu_copy(value):
@@ -159,25 +166,30 @@ def _process_gpu_memory():
         return None
 
 
-def _snapshot(model, optimizer):
+def _snapshot(model, optimizer, scheduler=None):
     return {"feature_state": cpu_state(model.feature_generator),
-            "optimizer": _cpu_copy(optimizer.state_dict()), "rng": capture_rng()}
+            "optimizer": _cpu_copy(optimizer.state_dict()),
+            "scheduler": deepcopy(scheduler.state_dict()) if scheduler else None,
+            "rng": capture_rng()}
 
 
-def _restore(model, optimizer, snapshot):
+def _restore(model, optimizer, snapshot, scheduler=None):
     model.feature_generator.load_state_dict(snapshot["feature_state"], strict=True)
     optimizer.load_state_dict(deepcopy(snapshot["optimizer"]))
+    if scheduler:
+        scheduler.load_state_dict(deepcopy(snapshot["scheduler"]))
     optimizer.zero_grad(set_to_none=True)
     restore_rng(snapshot["rng"])
 
 
-def _update(model, optimizer, batches, backward, cfg, devices):
+def _update(model, optimizer, batches, backward, cfg, devices, *, scheduler=None, update=0):
     training = cfg["training"]
     optimizer.zero_grad(set_to_none=True)
     for device in devices:
         torch.cuda.reset_peak_memory_stats(device)
     _synchronize(devices)
     start = time.perf_counter()
+    used_lrs = [group["lr"] for group in optimizer.param_groups]
     losses, reports = [], []
     for batch in batches:
         loss, report = backward(batch, target_chunk_size=training["target_chunk_size"],
@@ -198,6 +210,8 @@ def _update(model, optimizer, batches, backward, cfg, devices):
                          for name, parameter in model.feature_generator.named_parameters()
                          if parameter.requires_grad}
     optimizer.step()
+    if scheduler:
+        scheduler.step(update + 1)
     _synchronize(devices)
     seconds = time.perf_counter() - start
     memory = {str(device): {"scope": "benchmark process allocator; excludes spawned worker",
@@ -205,9 +219,10 @@ def _update(model, optimizer, batches, backward, cfg, devices):
                             "peak_reserved_bytes": torch.cuda.max_memory_reserved(device)}
               for device in devices}
     return {"seconds": seconds, "losses": losses, "grad_norm": grad_norm,
+            "used_lrs": used_lrs, "next_lrs": [group["lr"] for group in optimizer.param_groups],
             "raw_gradients": _cpu_copy(raw_gradients),
             "clipped_gradients": _cpu_copy(clipped_gradients),
-            "snapshot": _snapshot(model, optimizer), "reports": reports,
+            "snapshot": _snapshot(model, optimizer, scheduler), "reports": reports,
             "memory": memory, "driver_process_memory_after_update": _process_gpu_memory()}
 
 
@@ -234,8 +249,8 @@ def benchmark(args, report):
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     devices = [torch.device(item) for item in args.devices]
-    if len(devices) < 2 or any(device.type != "cuda" or device.index is None for device in devices):
-        raise ValueError("Supply at least two explicit CUDA devices, for example cuda:4 cuda:6")
+    if len(devices) != 2 or any(device.type != "cuda" or device.index is None for device in devices):
+        raise ValueError("Supply exactly two explicit CUDA devices, for example cuda:4 cuda:6")
     if len(set(devices)) != len(devices):
         raise ValueError("CUDA devices must be distinct")
     if args.steps < 3 or args.warmup < 1:
@@ -245,15 +260,18 @@ def benchmark(args, report):
     primary = devices[0]
     cfg = load_config(args.config, args.overrides)
     cfg["run"]["device"] = str(primary)
-    if (cfg["data"]["lookback"], cfg["data"]["horizon"], cfg["data"]["channels"]) != (96, 96, 160):
-        raise ValueError("Benchmark requires full L=96/H=96/C=160 training")
     if cfg["backbone"]["name"] != "limix" or cfg["training"]["precision"] != "fp32":
         raise ValueError("Benchmark requires the actual pinned LimiX backbone and FP32 training")
+    if cfg["policy"]["mode"] != "frozen" or cfg["policy"].get("feature_mode", "trainable") != "trainable":
+        raise ValueError("Target-parallel audit requires a frozen PFN and trainable feature generator")
     if not cfg["run"]["deterministic"]:
         raise ValueError("Exact-equivalence audit requires deterministic training")
     torch.cuda.set_device(primary)
     seed_all(cfg["run"]["seed"], cfg["run"]["deterministic"])
     report.update(configuration=cfg, source=_source_identity(), environment=environment_info(),
+                  configuration_file={"path": str(args.config.resolve()),
+                                      "sha256": sha256_file(args.config),
+                                      "overrides": args.overrides},
                   cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"),
                   gpus=[{"device": str(device), "name": torch.cuda.get_device_name(device),
                          "uuid": str(getattr(torch.cuda.get_device_properties(device), "uuid", "")),
@@ -266,19 +284,31 @@ def benchmark(args, report):
                                "MKL_NUM_THREADS": os.environ["MKL_NUM_THREADS"],
                                "torch_intraop": torch.get_num_threads(),
                                "torch_interop": torch.get_num_interop_threads()},
-                  benchmark_scope="full backward, raw-gradient clone, clipping, clipped-gradient clone, optimizer.step, device synchronization; excludes corpus/model initialization, batch transfers, snapshots and comparison")
+                  benchmark_scope="full backward, raw-gradient clone, clipping, clipped-gradient clone, optimizer.step, scheduler.step, device synchronization; excludes corpus/model initialization, batch transfers, snapshots and comparison")
     atomic_json(args.out, report)
     startup = time.perf_counter()
     data, training = cfg["data"], cfg["training"]
+    pairs = resolve_length_pairs(data)
     bank = CorpusBank(data["train_corpus"], strict=True, allow_smoke=False)
     if bank.manifest["purpose"] != "train" or bank.manifest["usage_profile"] != "full":
         raise ValueError("Benchmark requires the actual full training corpus")
-    if bank.channels != data["channels"] or bank.length < data["lookback"] + data["horizon"]:
-        raise ValueError("Training corpus schema does not match the full160 training configuration")
+    if bank.channels != data["channels"] or bank.length < max(L + H for L, H in pairs):
+        raise ValueError("Training corpus schema does not match the configured channels and active lengths")
     if bank.schema["step_hours"] != data["time_step_hours"]:
         raise ValueError("Corpus and training time mappings differ")
-    sampler = ExhaustiveSampler(bank, data["lookback"], data["horizon"], data["crop_stride"],
-                                cfg["run"]["seed"], data.get("independent_first_updates"))
+    mixture = {"channel_mix": data["channel_mix"]} if data.get("channel_mix") else {}
+    if data["length_mode"] != "fixed":
+        sampler = LengthMixtureSampler(bank, pairs, data["crop_stride"], cfg["run"]["seed"],
+                                      data.get("independent_first_updates"), **mixture)
+    else:
+        sampler_type = MixedChannelSampler if mixture else ExhaustiveSampler
+        sampler = sampler_type(bank, data["lookback"], data["horizon"], data["crop_stride"],
+                               cfg["run"]["seed"], data.get("independent_first_updates"), **mixture)
+    report["sampling"] = {"sampler": type(sampler).__name__, "length_mode": data["length_mode"],
+                          "active_length_pairs": [list(pair) for pair in pairs],
+                          "channel_mix": data.get("channel_mix", []),
+                          "loss_weighting": "each microbatch mean over B*H*C; equal microbatch accumulation weights",
+                          "target_chunk_size": training["target_chunk_size"]}
     frozen_batches, batch_identities = [], []
     for update in range(args.warmup + args.steps):
         microbatches, identities = [], []
@@ -286,6 +316,8 @@ def benchmark(args, report):
             batch = sampler.batch(training["batch_size"], update, noise=data["noise"])
             microbatches.append(batch)
             identities.append({"refs": deepcopy(sampler.last_refs),
+                               "context_shape": list(batch.inputs.z_context.shape),
+                               "target_shape": list(batch.target.shape),
                                "sha256": _tensor_digest({
                                    "z_context": batch.inputs.z_context,
                                    "t_context": batch.inputs.t_context,
@@ -304,10 +336,11 @@ def benchmark(args, report):
     if any(parameter.dtype != torch.float32 for parameter in model.parameters()):
         raise ValueError("Model parameters must remain FP32")
     optimizer = torch.optim.AdamW(model.optimizer_groups(), weight_decay=training["weight_decay"])
+    scheduler = restore_scheduler(optimizer, training, 0, starting=True)
     report["pretrained_pfn_identity"] = model.backbone.identity()
     report["frozen_backbone_digest_before"] = state_digest(model.backbone)
     report["corpus_and_model_startup_seconds"] = time.perf_counter() - startup
-    boundary = _snapshot(model, optimizer)
+    boundary = _snapshot(model, optimizer, scheduler)
     executor_start = time.perf_counter()
     with TargetParallelExecutor(model, devices) as executor:
         _synchronize(devices)
@@ -321,19 +354,20 @@ def benchmark(args, report):
             outcomes = {}
             batches = [batch.to(primary) for batch in cpu_batches]
             for mode in order:
-                _restore(model, optimizer, boundary)
+                _restore(model, optimizer, boundary, scheduler)
                 backward = (lambda batch, **kwargs: full_target_backward(model, batch, **kwargs)) if mode == "single" else executor.backward
                 print(json.dumps({"event": "update_started", "phase": phase,
                                   "pair": pair_number, "mode": mode}), flush=True)
-                outcomes[mode] = _update(model, optimizer, batches, backward, cfg, devices)
+                outcomes[mode] = _update(model, optimizer, batches, backward, cfg, devices,
+                                         scheduler=scheduler, update=index)
                 print(json.dumps({"event": "update_completed", "phase": phase,
                                   "pair": pair_number, "mode": mode,
                                   "seconds": outcomes[mode]["seconds"],
                                   "losses": outcomes[mode]["losses"]}), flush=True)
             single, parallel = outcomes["single"], outcomes["parallel"]
             checks = {name: _compare(single[name], parallel[name])
-                      for name in ("losses", "grad_norm", "raw_gradients", "clipped_gradients")}
-            for name in ("feature_state", "optimizer"):
+                      for name in ("losses", "grad_norm", "raw_gradients", "clipped_gradients", "used_lrs", "next_lrs")}
+            for name in ("feature_state", "optimizer", "scheduler"):
                 checks[name] = _compare(single["snapshot"][name], parallel["snapshot"][name])
             checks["training_rng"] = _compare(
                 _training_rng(single["snapshot"]["rng"], primary),
@@ -348,6 +382,9 @@ def benchmark(args, report):
                     "speedup": single["seconds"] / parallel["seconds"],
                     "losses": {mode: result["losses"] for mode, result in outcomes.items()},
                     "grad_norm": {mode: result["grad_norm"] for mode, result in outcomes.items()},
+                    "used_lrs": {mode: result["used_lrs"] for mode, result in outcomes.items()},
+                    "next_lrs": {mode: result["next_lrs"] for mode, result in outcomes.items()},
+                    "microbatch_shapes": batch_identities[index],
                     "exact": all(check["exact"] for check in checks.values()),
                     "checks": checks, "all_cuda_rng_comparison": auxiliary_rng,
                     "memory": {mode: result["memory"] for mode, result in outcomes.items()},

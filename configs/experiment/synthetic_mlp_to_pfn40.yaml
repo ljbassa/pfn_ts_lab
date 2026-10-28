@@ -1,0 +1,29 @@
+# Same frontend architecture as mixed MLP; original pretrained frozen LimiX.
+# initialize saves step0 before any adaptation; resume performs 200 front-only steps.
+includes:
+  - synthetic_full40.yaml
+data:
+  channel_mix: []
+  independent_first_updates: 0
+policy:
+  feature_mode: trainable
+  mode: frozen
+backbone:
+  task_chunk_size: 2
+  checkpoint_tasks: true
+training:
+  max_updates: 200
+  batch_size: 1
+  grad_accum_steps: 4
+  target_chunk_size: 2
+  lr: 0.00001
+  val_every: 50
+  save_last_every: 25
+  log_every: 1
+  scheduler:
+    name: none
+validation:
+  num_episodes: 64
+  batch_size: 1
+run:
+  output_dir: runs/synthetic/mixed_mlp_to_pfn_s0/pfn_c40

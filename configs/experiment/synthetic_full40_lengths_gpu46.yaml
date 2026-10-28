@@ -1,0 +1,7 @@
+# Preserve the complete upstream C40 length-mixture recipe; change placement only.
+includes:
+  - synthetic_full40_lengths.yaml
+run:
+  device: cuda:4
+  target_devices: [cuda:4, cuda:6]
+  output_dir: runs/synthetic/full40_lengths_both_gpu46_s0

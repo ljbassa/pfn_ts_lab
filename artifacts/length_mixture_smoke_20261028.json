@@ -1,0 +1,888 @@
+{
+  "status": "passed",
+  "device": "cpu",
+  "channels": 40,
+  "corpus_origin": "test_fixture",
+  "corpus_length": 1024,
+  "backbone": "debug_ridge",
+  "debug_only": true,
+  "generalization_accuracy_tested": false,
+  "actual_limix_gpu_training": false,
+  "modes": {
+    "short": {
+      "length_pairs": [
+        [
+          96,
+          96
+        ],
+        [
+          96,
+          192
+        ],
+        [
+          96,
+          336
+        ]
+      ],
+      "completed_updates": 3,
+      "observations": [
+        {
+          "batch": 1,
+          "lookback": 96,
+          "horizon": 336,
+          "channels": 40,
+          "loss": 1.969655990600586,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 96,
+          "horizon": 192,
+          "channels": 40,
+          "loss": 1.5385180711746216,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 96,
+          "horizon": 96,
+          "channels": 40,
+          "loss": 1.1564205884933472,
+          "finite_input_gradients": true
+        }
+      ],
+      "feature_state_changed": true,
+      "frozen_backbone_unchanged": true,
+      "checkpoint_validation_reproduced": true,
+      "forecast_values": 24960,
+      "validation": {
+        "overall": 1.575638751188914,
+        "families": {
+          "independent": 1.5360180934270222,
+          "correlated": 1.6152594089508057
+        },
+        "family_counts": {
+          "independent": 3,
+          "correlated": 3
+        },
+        "weighting": "equal length/channel groups; equal episodes within each group",
+        "episodes": 6,
+        "fixed_manifest_sha256": "58603f562af08deeb832e0c2756524f9c20b641fa0febf614d87dc32ec0b9ee6",
+        "lengths": {
+          "96-96": 1.2619142532348633,
+          "96-192": 1.391374409198761,
+          "96-336": 2.0736275911331177
+        },
+        "length_episode_counts": {
+          "96-96": 2,
+          "96-192": 2,
+          "96-336": 2
+        }
+      },
+      "exposure": {
+        "families": {
+          "independent": {
+            "rows": 61,
+            "used_base_rows": 60,
+            "trajectories": 2,
+            "windows_per_trajectory": 138,
+            "valid_windows": 276,
+            "crop_stride": 16,
+            "episodes": 3,
+            "target_values": 24960,
+            "unique_episodes": 3,
+            "duplicate_exposures": 0,
+            "actual_visited_trajectories": 1,
+            "actual_visited_base_rows": 40,
+            "target_tasks": 120
+          },
+          "correlated": {
+            "rows": 2,
+            "used_base_rows": 2,
+            "trajectories": 2,
+            "windows_per_trajectory": 138,
+            "valid_windows": 276,
+            "crop_stride": 16,
+            "episodes": 0,
+            "target_values": 0,
+            "unique_episodes": 0,
+            "duplicate_exposures": 0,
+            "actual_visited_trajectories": 0,
+            "actual_visited_base_rows": 0,
+            "target_tasks": 0
+          }
+        },
+        "total_episodes": 3,
+        "total_target_tasks": 120,
+        "total_target_values": 24960,
+        "source_channels": 40,
+        "length_pairs": [
+          [
+            96,
+            96
+          ],
+          [
+            96,
+            192
+          ],
+          [
+            96,
+            336
+          ]
+        ],
+        "lengths": {
+          "96-96": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 53,
+                "valid_windows": 106,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 40,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 3840
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 53,
+                "valid_windows": 106,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "96-192": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 47,
+                "valid_windows": 94,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 40,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 7680
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 47,
+                "valid_windows": 94,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "96-336": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 38,
+                "valid_windows": 76,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 40,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 13440
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 38,
+                "valid_windows": 76,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          }
+        },
+        "length_sampling": "shuffled balanced microbatch cycles",
+        "microbatches_per_length_pair": {
+          "96-96": 1,
+          "96-192": 1,
+          "96-336": 1
+        },
+        "episodes_per_length_pair": {
+          "96-96": 1,
+          "96-192": 1,
+          "96-336": 1
+        },
+        "length_cycle": 1,
+        "length_cycle_cursor": 3,
+        "windows_include_length_pair": true,
+        "source_corpus_unchanged": true,
+        "all_targets_per_episode": 40
+      }
+    },
+    "long": {
+      "length_pairs": [
+        [
+          256,
+          96
+        ],
+        [
+          672,
+          192
+        ]
+      ],
+      "completed_updates": 2,
+      "observations": [
+        {
+          "batch": 1,
+          "lookback": 672,
+          "horizon": 192,
+          "channels": 40,
+          "loss": 1.0459637641906738,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 256,
+          "horizon": 96,
+          "channels": 40,
+          "loss": 1.055222988128662,
+          "finite_input_gradients": true
+        }
+      ],
+      "feature_state_changed": true,
+      "frozen_backbone_unchanged": true,
+      "checkpoint_validation_reproduced": true,
+      "forecast_values": 11520,
+      "validation": {
+        "overall": 1.0343394577503204,
+        "families": {
+          "independent": 1.026115357875824,
+          "correlated": 1.042563557624817
+        },
+        "family_counts": {
+          "independent": 2,
+          "correlated": 2
+        },
+        "weighting": "equal length/channel groups; equal episodes within each group",
+        "episodes": 4,
+        "fixed_manifest_sha256": "c5fdd9c1e0cbbb8f8f1eac2f1f5ad1a6dbbc3f44f24269aed42d5c0db406fd81",
+        "lengths": {
+          "256-96": 1.0472640991210938,
+          "672-192": 1.0214148163795471
+        },
+        "length_episode_counts": {
+          "256-96": 2,
+          "672-192": 2
+        }
+      },
+      "exposure": {
+        "families": {
+          "independent": {
+            "rows": 61,
+            "used_base_rows": 60,
+            "trajectories": 2,
+            "windows_per_trajectory": 54,
+            "valid_windows": 108,
+            "crop_stride": 16,
+            "episodes": 0,
+            "target_values": 0,
+            "unique_episodes": 0,
+            "duplicate_exposures": 0,
+            "actual_visited_trajectories": 0,
+            "actual_visited_base_rows": 0,
+            "target_tasks": 0
+          },
+          "correlated": {
+            "rows": 2,
+            "used_base_rows": 2,
+            "trajectories": 2,
+            "windows_per_trajectory": 54,
+            "valid_windows": 108,
+            "crop_stride": 16,
+            "episodes": 2,
+            "target_values": 11520,
+            "unique_episodes": 2,
+            "duplicate_exposures": 0,
+            "actual_visited_trajectories": 2,
+            "actual_visited_base_rows": 2,
+            "target_tasks": 80
+          }
+        },
+        "total_episodes": 2,
+        "total_target_tasks": 80,
+        "total_target_values": 11520,
+        "source_channels": 40,
+        "length_pairs": [
+          [
+            256,
+            96
+          ],
+          [
+            672,
+            192
+          ]
+        ],
+        "lengths": {
+          "256-96": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 43,
+                "valid_windows": 86,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 43,
+                "valid_windows": 86,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 1,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 3840
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "672-192": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 11,
+                "valid_windows": 22,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 11,
+                "valid_windows": 22,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 1,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 7680
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          }
+        },
+        "length_sampling": "shuffled balanced microbatch cycles",
+        "microbatches_per_length_pair": {
+          "256-96": 1,
+          "672-192": 1
+        },
+        "episodes_per_length_pair": {
+          "256-96": 1,
+          "672-192": 1
+        },
+        "length_cycle": 1,
+        "length_cycle_cursor": 2,
+        "windows_include_length_pair": true,
+        "source_corpus_unchanged": true,
+        "all_targets_per_episode": 40
+      }
+    },
+    "both": {
+      "length_pairs": [
+        [
+          96,
+          96
+        ],
+        [
+          96,
+          192
+        ],
+        [
+          96,
+          336
+        ],
+        [
+          256,
+          96
+        ],
+        [
+          672,
+          192
+        ]
+      ],
+      "completed_updates": 5,
+      "observations": [
+        {
+          "batch": 1,
+          "lookback": 672,
+          "horizon": 192,
+          "channels": 40,
+          "loss": 1.0459637641906738,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 96,
+          "horizon": 336,
+          "channels": 40,
+          "loss": 1.9836584329605103,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 96,
+          "horizon": 192,
+          "channels": 40,
+          "loss": 1.5336682796478271,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 256,
+          "horizon": 96,
+          "channels": 40,
+          "loss": 1.0554108619689941,
+          "finite_input_gradients": true
+        },
+        {
+          "batch": 1,
+          "lookback": 96,
+          "horizon": 96,
+          "channels": 40,
+          "loss": 1.1562530994415283,
+          "finite_input_gradients": true
+        }
+      ],
+      "feature_state_changed": true,
+      "frozen_backbone_unchanged": true,
+      "checkpoint_validation_reproduced": true,
+      "forecast_values": 36480,
+      "validation": {
+        "overall": 1.3592833757400513,
+        "families": {
+          "independent": 1.3326270818710326,
+          "correlated": 1.3859396696090698
+        },
+        "family_counts": {
+          "independent": 5,
+          "correlated": 5
+        },
+        "weighting": "equal length/channel groups; equal episodes within each group",
+        "episodes": 10,
+        "fixed_manifest_sha256": "46d44a889f73fcb43e5d83fc3785829e6665c877618f9d02f2e42144fb06d490",
+        "lengths": {
+          "96-96": 1.26237952709198,
+          "96-192": 1.3920372128486633,
+          "96-336": 2.07383531332016,
+          "256-96": 1.046159267425537,
+          "672-192": 1.022005558013916
+        },
+        "length_episode_counts": {
+          "96-96": 2,
+          "96-192": 2,
+          "96-336": 2,
+          "256-96": 2,
+          "672-192": 2
+        }
+      },
+      "exposure": {
+        "families": {
+          "independent": {
+            "rows": 61,
+            "used_base_rows": 60,
+            "trajectories": 2,
+            "windows_per_trajectory": 192,
+            "valid_windows": 384,
+            "crop_stride": 16,
+            "episodes": 3,
+            "target_values": 24960,
+            "unique_episodes": 3,
+            "duplicate_exposures": 0,
+            "actual_visited_trajectories": 1,
+            "actual_visited_base_rows": 40,
+            "target_tasks": 120
+          },
+          "correlated": {
+            "rows": 2,
+            "used_base_rows": 2,
+            "trajectories": 2,
+            "windows_per_trajectory": 192,
+            "valid_windows": 384,
+            "crop_stride": 16,
+            "episodes": 2,
+            "target_values": 11520,
+            "unique_episodes": 2,
+            "duplicate_exposures": 0,
+            "actual_visited_trajectories": 2,
+            "actual_visited_base_rows": 2,
+            "target_tasks": 80
+          }
+        },
+        "total_episodes": 5,
+        "total_target_tasks": 200,
+        "total_target_values": 36480,
+        "source_channels": 40,
+        "length_pairs": [
+          [
+            96,
+            96
+          ],
+          [
+            96,
+            192
+          ],
+          [
+            96,
+            336
+          ],
+          [
+            256,
+            96
+          ],
+          [
+            672,
+            192
+          ]
+        ],
+        "lengths": {
+          "96-96": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 53,
+                "valid_windows": 106,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 40,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 3840
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 53,
+                "valid_windows": 106,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "96-192": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 47,
+                "valid_windows": 94,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 40,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 7680
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 47,
+                "valid_windows": 94,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "96-336": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 38,
+                "valid_windows": 76,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 40,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 13440
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 38,
+                "valid_windows": 76,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "256-96": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 43,
+                "valid_windows": 86,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 43,
+                "valid_windows": 86,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 1,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 3840
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          },
+          "672-192": {
+            "families": {
+              "independent": {
+                "rows": 61,
+                "used_base_rows": 60,
+                "trajectories": 2,
+                "windows_per_trajectory": 11,
+                "valid_windows": 22,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 0,
+                "actual_visited_base_rows": 0,
+                "episodes": 0,
+                "unique_episodes": 0,
+                "duplicate_exposures": 0,
+                "target_values": 0
+              },
+              "correlated": {
+                "rows": 2,
+                "used_base_rows": 2,
+                "trajectories": 2,
+                "windows_per_trajectory": 11,
+                "valid_windows": 22,
+                "crop_stride": 16,
+                "actual_visited_trajectories": 1,
+                "actual_visited_base_rows": 1,
+                "episodes": 1,
+                "unique_episodes": 1,
+                "duplicate_exposures": 0,
+                "target_values": 7680
+              }
+            },
+            "total_episodes": 1,
+            "all_targets_per_episode": 40,
+            "epoch": 0,
+            "cursor": 1,
+            "phase": "combined",
+            "independent_first_updates": 0
+          }
+        },
+        "length_sampling": "shuffled balanced microbatch cycles",
+        "microbatches_per_length_pair": {
+          "96-96": 1,
+          "96-192": 1,
+          "96-336": 1,
+          "256-96": 1,
+          "672-192": 1
+        },
+        "episodes_per_length_pair": {
+          "96-96": 1,
+          "96-192": 1,
+          "96-336": 1,
+          "256-96": 1,
+          "672-192": 1
+        },
+        "length_cycle": 1,
+        "length_cycle_cursor": 5,
+        "windows_include_length_pair": true,
+        "source_corpus_unchanged": true,
+        "all_targets_per_episode": 40
+      }
+    }
+  },
+  "interrupted_resume": {
+    "status": "passed",
+    "interrupted_committed_update": 1,
+    "completed_updates": 5,
+    "exact_state_equality": [
+      "feature_state",
+      "backbone_state",
+      "optimizer",
+      "scheduler",
+      "sampler_state",
+      "rng",
+      "selection",
+      "throughput"
+    ]
+  },
+  "cli_both_accumulation5": {
+    "status": "passed",
+    "config_source": "saved config.json",
+    "completed_updates": 1,
+    "microbatches": 5,
+    "length_pairs": [
+      [
+        672,
+        192
+      ],
+      [
+        96,
+        336
+      ],
+      [
+        96,
+        192
+      ],
+      [
+        256,
+        96
+      ],
+      [
+        96,
+        96
+      ]
+    ],
+    "forecast_values": 36480
+  },
+  "test_suite": {
+    "command": "python -m pytest -q",
+    "tests": 453,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 42.839
+  }
+}

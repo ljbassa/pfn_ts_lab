@@ -1,17 +1,22 @@
-"""Fresh synthetic lineage and atomic resume state; never load a real-run parent."""
+"""Synthetic resume and explicit, selective weight initialization."""
 from copy import deepcopy
 from pathlib import Path
+import hashlib
 import os
 import torch
 
 from . import SUITE, FORMAT_VERSION, PROTOCOL_VERSION
-from ..engine.checkpoints import cpu_state, capture_rng
+from ..engine.checkpoints import cpu_state, capture_rng, needs_backbone_state
 from ..engine.repro import state_digest
 from ..model import TemporalPFN
 
 
 def read(path):
     saved = torch.load(path, map_location='cpu', weights_only=True)
+    return _validate_saved(saved)
+
+
+def _validate_saved(saved):
     if (saved.get('format_version') != FORMAT_VERSION or
             saved.get('fresh_suite') != SUITE or
             saved.get('protocol_version') != PROTOCOL_VERSION):
@@ -22,11 +27,49 @@ def read(path):
         for key in ('real_gradient_exposure', 'real_selection_exposure', 'real_monitoring_exposure'):
             if provenance.get(key):
                 raise ValueError(f'Strict resume cannot inherit {key}')
-        if saved.get('ancestry') or saved.get('parent_path'):
-            raise ValueError('Strict fresh checkpoint cannot have a real-trained ancestor')
-    if saved.get('backbone_state') is not None:
-        raise ValueError('Fresh profile requires the original frozen pretrained PFN')
     return saved
+
+
+def read_initialization(path):
+    """Read model weights only; no source CSV or optimizer is needed for transfer."""
+    # last.pt may be atomically replaced by an ongoing source run. Read and hash
+    # the same open file so provenance always identifies the actual loaded bytes.
+    with open(path, 'rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        stream.seek(0)
+        saved = torch.load(stream, map_location='cpu', weights_only=True)
+    saved['_initialization_sha256'] = digest
+    if saved.get('fresh_suite') == SUITE:
+        return _validate_saved(saved)
+    legacy = saved.get('format_version') == 1 and saved.get('suite_format') is None
+    multi = (saved.get('format_version') == 2 and
+             saved.get('suite_format') == 'pfn-ts-ett-multi-v1')
+    if not (legacy or multi) or not all(key in saved for key in (
+            'config', 'feature_state', 'backbone_identity', 'backbone_current_digest')):
+        raise ValueError('Expected a PFN-TS run checkpoint for --init-from')
+    return saved
+
+
+def restore_weights(model, saved, parts='both'):
+    """Keep the target trainability policy; load selected weights strictly."""
+    if parts not in ('both', 'features', 'backbone'):
+        raise ValueError('load_parts must be both, features or backbone')
+    if parts in ('both', 'features'):
+        if model.cfg['module'] != saved['config']['module']:
+            raise ValueError('Feature-generator configuration differs from initialization checkpoint')
+        model.feature_generator.load_state_dict(saved['feature_state'], strict=True)
+    if parts in ('both', 'backbone'):
+        # Check source identity before loading, then verify actual restored bytes.
+        current = model.backbone.identity()
+        for key, value in saved['backbone_identity'].items():
+            if current.get(key) != value:
+                raise RuntimeError(f'Prediction-module identity changed: {key}; '
+                                   'use --load-parts features when replacing the backend')
+        if saved.get('backbone_state') is not None:
+            model.backbone.load_state_dict(saved['backbone_state'], strict=True)
+            # A previously tuned PFN still needs its state saved if now frozen.
+            model._persist_backbone_state = True
+        verify_identity(model, saved)
 
 
 def verify_identity(model, saved):
@@ -35,7 +78,7 @@ def verify_identity(model, saved):
         if current.get(key) != saved['backbone_identity'].get(key):
             raise RuntimeError(f'Pretrained PFN identity changed: {key}')
     if state_digest(model.backbone) != saved['backbone_current_digest']:
-        raise RuntimeError('Frozen pretrained PFN state changed')
+        raise RuntimeError('Prediction-module state does not match the saved checkpoint')
 
 
 def load_model(path, device=None):
@@ -43,11 +86,10 @@ def load_model(path, device=None):
     cfg = deepcopy(saved['config'])
     if device is not None:
         cfg['run']['device'] = str(device)
-    # Only the raw PFN manifest is loaded here. No ETT CSV, source-table validation,
-    # input normalization statistics or real-trained module is requested.
+    # Construction loads the original PFN manifest when required. The selected
+    # trained state is restored below; loading never requests a real-data CSV.
     model = TemporalPFN(cfg).to(cfg['run']['device'])
-    verify_identity(model, saved)
-    model.feature_generator.load_state_dict(saved['feature_state'], strict=True)
+    restore_weights(model, saved)
     model._fresh_real_validation_manifest = saved.get('real_validation_manifest', {})
     model.eval()
     return model, saved, cfg
@@ -59,12 +101,14 @@ def save(path, model, cfg, *, global_update, phase, optimizer, scheduler,
     state = dict(
         format_version=FORMAT_VERSION, fresh_suite=SUITE, protocol_version=PROTOCOL_VERSION,
         config=deepcopy(cfg), feature_state=cpu_state(model.feature_generator),
-        backbone_state=None, backbone_identity=model.backbone.identity(),
+        backbone_state=cpu_state(model.backbone) if needs_backbone_state(model,cfg) else None,
+        backbone_identity=model.backbone.identity(),
         backbone_current_digest=state_digest(model.backbone),
         global_update=int(global_update), step=int(global_update), phase=phase,
         optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict() if scheduler else None,
         scaler=None, precision='fp32', rng=capture_rng(), sampler_state=sampler_state,
-        selection=deepcopy(selection), provenance=deepcopy(provenance), ancestry=[],
+        selection=deepcopy(selection), provenance=deepcopy(provenance),
+        ancestry=deepcopy(provenance.get('ancestry', [])),
         throughput=deepcopy(throughput), runtime_seconds=float(runtime_seconds),
         stop_reason=stop_reason, **deepcopy(corpus_identity))
     path = Path(path)

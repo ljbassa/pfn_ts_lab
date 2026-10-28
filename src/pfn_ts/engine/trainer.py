@@ -8,6 +8,7 @@ import torch
 from tqdm import trange
 from ..data.episodes import SeriesTable,EpisodeDataset,collate_episodes
 from ..model import TemporalPFN
+from ..config import with_defaults
 from .repro import seed_all,state_digest,atomic_json,environment_info
 from .checkpoints import save_checkpoint,read_checkpoint,restore_model,restore_rng
 from .audit import split_audit,preflight
@@ -37,7 +38,7 @@ def train(cfg, resume=None):
             if not (run/required).is_file():
                 raise FileNotFoundError(f'Resume needs the complete run directory: missing {required}')
         saved=read_checkpoint(resume)
-        a=deepcopy(saved['config']);b=deepcopy(cfg)
+        a=with_defaults(saved['config']);b=with_defaults(cfg)
         for c in [a,b]:
             c['training'].pop('epochs',None);c['run'].pop('output_dir',None)
         if a!=b:
@@ -52,7 +53,14 @@ def train(cfg, resume=None):
     atomic_json(run/'backbone.json',model.backbone.identity())
     optimizer=torch.optim.AdamW(model.optimizer_groups(),weight_decay=cfg['training']['weight_decay'])
     trainable_names={n for n,p in model.backbone.named_parameters(remove_duplicate=False) if p.requires_grad}
-    frozen_names=[n for n in model.backbone.state_dict() if n not in trainable_names]
+    # Buffers in trainable modules (for example BatchNorm running statistics)
+    # legitimately update. Parameters still follow requires_grad exactly.
+    mutable_buffers=set()
+    for module_name,module in model.backbone.named_modules():
+        if module.training:
+            mutable_buffers.update(f'{module_name}.{name}' if module_name else name
+                                   for name,_ in module.named_buffers(recurse=False))
+    frozen_names=[n for n in model.backbone.state_dict() if n not in trainable_names|mutable_buffers]
     frozen_digest=state_digest(model.backbone,frozen_names)
     start_epoch=0;step=0;bad_epochs=0;best=float('inf');best_epoch=-1
     if resume is not None:

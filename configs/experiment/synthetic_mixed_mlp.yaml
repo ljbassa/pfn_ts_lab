@@ -1,0 +1,33 @@
+# Equal-weight channel-count mixture from the complete existing C160 corpus.
+# Each update has five B16 microbatches, one per C, in a shuffled order.
+includes:
+  - synthetic_full160.yaml
+  - ../backbone/mlp.yaml
+profile_name: mixed_channels
+data:
+  channel_mix: [10, 20, 40, 80, 160]
+  independent_first_updates: 0
+backbone:
+  mlp_hidden_dims: [128, 128]
+  mlp_dropout: 0.0
+  checkpoint_tasks: false
+policy:
+  feature_mode: trainable
+  mode: full
+  pfn_lr: 0.0001
+training:
+  max_updates: 20000
+  batch_size: 16
+  grad_accum_steps: 5
+  lr: 0.0001
+  val_every: 500
+  save_last_every: 100
+  log_every: 10
+  scheduler:
+    name: none
+validation:
+  # 32 paired base windows at each C: 160 evaluations in total.
+  num_episodes: 32
+  batch_size: 1
+run:
+  output_dir: runs/synthetic/mixed_mlp_to_pfn_s0/mlp_mixed

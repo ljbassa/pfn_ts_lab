@@ -1,3 +1,5 @@
+import json
+import time
 import torch
 from torch.utils.data import DataLoader
 from ..data.episodes import EpisodeDataset,collate_episodes
@@ -14,6 +16,9 @@ def evaluate(model,table,split,cfg,outdir=None,metadata=None,naive=None):
     was_training=model.training if model is not None else False
     if model is not None: model.eval()
     preds=[];truths=[];origins=[]
+    log_interval=float(cfg['evaluation'].get('log_every_seconds',0))
+    started=last_log=time.monotonic()
+    completed=0
     try:
         with torch.no_grad():
             for raw in loader:
@@ -29,6 +34,17 @@ def evaluate(model,table,split,cfg,outdir=None,metadata=None,naive=None):
                 if pred.shape!=b.target.shape or not torch.isfinite(pred).all():
                     raise RuntimeError('Invalid forecast shape or nonfinite forecast')
                 preds.append(pred.cpu());truths.append(b.target.cpu());origins.append(b.origins.cpu())
+                completed+=pred.shape[0]
+                now=time.monotonic()
+                if log_interval>0 and (now-last_log>=log_interval or completed==len(ds)):
+                    elapsed=now-started
+                    print(json.dumps(dict(event='evaluation_progress',
+                        dataset=(metadata or {}).get('dataset'),
+                        variant=(metadata or {}).get('variant'),split=split,
+                        completed_origins=completed,total_origins=len(ds),
+                        elapsed_seconds=round(elapsed,1),
+                        estimated_remaining_seconds=round(elapsed*(len(ds)-completed)/completed,1))),flush=True)
+                    last_log=now
     finally:
         if model is not None: model.train(was_training)
     pred=torch.cat(preds);truth=torch.cat(truths);origin=torch.cat(origins)

@@ -1,0 +1,38 @@
+# scripts/mlp_smoke.py creates isolated test corpora and replaces these paths.
+# Explicit debug fixture: this is not an official TimePFN training experiment.
+includes:
+  - synthetic_full20.yaml
+  - ../backbone/mlp.yaml
+profile_name: debug_smoke
+debug_smoke: true
+data:
+  train_corpus: artifacts/mlp_smoke/train_corpus
+  validation_corpus: artifacts/mlp_smoke/validation_corpus
+  lookback: 8
+  horizon: 4
+  crop_stride: 1
+  noise: 0.0
+module:
+  d_model: 8
+  n_heads: 2
+  n_layers: 1
+backbone:
+  mlp_hidden_dims: []
+policy:
+  feature_mode: trainable
+  mode: full
+  pfn_lr: 0.001
+run:
+  device: cpu
+  output_dir: artifacts/mlp_smoke/run
+training:
+  max_updates: 3
+  grad_accum_steps: 1
+  target_chunk_size: 20
+  val_every: 2
+  save_last_every: 1
+  log_every: 1
+  lr: 0.001
+validation:
+  num_episodes: 2
+  noise: 0.0

@@ -1,18 +1,286 @@
 # Full160 synthetic-only experiment
 
-The canonical `src/pfn_ts/synthetic/` package implements this independent synthetic-only entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. It initializes the temporal encoder, one time-query cross-attention block and shared projection from the architecture configuration and seed, and loads only the original pretrained tabular PFN manifest. It does not accept an ETT `best.pt`, `initial.pt`, continuation parent, optimizer or normalization statistics.
+The canonical `src/pfn_ts/synthetic/` package implements this synthetic training entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. By default it initializes the temporal encoder, one time-query cross-attention block and shared projection from the architecture configuration and seed, and loads the original pretrained tabular PFN manifest. Explicit `--init-from` now supports selective weight transfer and a new training policy; `--resume` retains exact same-run optimizer/sampler/RNG continuation. Source normalization statistics are never imported into model inputs. Real-trained parents require an explicit non-strict configuration and retain their exposure provenance.
 
 The default configuration is `configs/experiment/synthetic_full160.yaml`: frozen PFN, FP32, L=96, H=96, C_train=160, p=4, d_psi=9, episode batch 1, target chunk 1, 50,000 optimizer updates, validation/save every 500, accumulation 1 and disabled early stopping. That update budget is a user-selected budget, not a TimePFN paper budget. Large generation and training are explicit commands and are never launched by a test or by setup.
+
+길이 혼합 학습은 `--length-mode short|long|both` 또는 `--length-pairs 96-96 256-96 672-192`로 선택합니다. `short`는 96-96/96-192/96-336, `long`은 256-96/672-192, `both`는 다섯 조합을 사용합니다. 기존 길이 1024 corpus를 그대로 사용할 수 있습니다. C40 실험 설정, 기존 checkpoint에서 시작하는 방법, 길이별 검증 및 CPU 모의 학습은 [길이 혼합 학습 가이드](docs/LENGTH_MIXTURE_TRAINING.md)를 참고하세요.
 
 ## Model and objective
 
 Each observed channel passes through the same value/time encoder, temporal block, time-query cross-attention and projection. The channel count comes from `batch.inputs.z_context.shape[-1]`, not ETTh column configuration. The generated feature table remains `x(t)=[psi(t);x^(1)(t);...;x^(C)(t)]`: P_train=649 and P_eval=37. No channel subsampling, input-feature clipping, fixed 160-channel output layer, CNN/patching weight, artificial 160-channel ETTh padding or autoregressive rollout is used.
 
-Each target task still receives all P=649 features during training. The exact two-stage VJP computes the feature-generator graph once, backpropagates each frozen-PFN target chunk into detached differentiable X leaves, accumulates dL/dX and backpropagates it through the original feature graph once. PFN activation graphs are released per chunk. Loss is the sum of all context-std-scaled squared errors divided by B*H*C, with std floor `module.context_std_eps` (default 0.001). The final small chunk uses its actual element count. Optimizer stepping and gradient clipping occur after all 160 targets and all accumulation microbatches. Frozen parameters retain input derivatives.
+All prediction backends, including PFN, expose the same multi-output interface: `[B,L,P], [B,L,C], [B,H,P] -> [B,H,C]`. The PFN backend internally batches scalar regression tasks; each task still receives all P=649 features in the default C=160 configuration. The exact two-stage VJP computes the feature-generator graph once, backpropagates each PFN target chunk into detached differentiable X leaves, accumulates dL/dX and backpropagates it through the original feature graph once. A trainable PFN also accumulates its parameter gradients across these chunks; a frozen front skips its VJP. PFN activation graphs are released per chunk through the backend's iterator. Native vector modules such as MLP use ordinary backward. Loss in both cases is the sum of all context-std-scaled squared errors divided by B*H*C, with std floor `module.context_std_eps` (default 0.001). The final small chunk uses its actual element count. Optimizer stepping and clipping of all trainable parameters occur after all targets and all accumulation microbatches. Frozen parameters retain input derivatives.
 
-`global_update` counts successful optimizer steps. A finite strict improvement updates `best.pt`, even when smaller than early-stopping `min_delta`; ties retain the earlier best. `initial.pt` is step 0, and can also be the selected best with phase `initial`. `last.pt` contains the latest completed update and optimizer/sampler/RNG resume state. Disabled early stopping runs to max_updates even if validation worsens. Enabled patience counts validations against a separate min_delta anchor. Nonfinite loss/validation is fatal. A final non-periodic validation runs once. The implemented LR policy is `scheduler.name: none`; other schedulers/AMP fail explicitly rather than silently changing resume semantics.
+`global_update` counts successful optimizer steps. A finite strict improvement updates `best.pt`, even when smaller than early-stopping `min_delta`; ties retain the earlier best. `initial.pt` is step 0, and can also be the selected best with phase `initial`. `last.pt` contains the latest completed update and optimizer/sampler/RNG resume state. Disabled early stopping runs to max_updates even if validation worsens. Enabled patience counts validations against a separate min_delta anchor. Nonfinite loss/validation is fatal. A final non-periodic validation runs once. Supported LR policies are `training.scheduler.name: none` and `cosine`; unsupported schedulers and AMP fail explicitly. An explicit cosine transition can continue an existing constant-LR run as described below.
+
+## PFN fine-tuning, 모듈 교체, 앞단/뒷단 선택 학습
+
+공통 구조는 `관측값 → feature_generator → prediction backbone → [B,H,C] 예측`입니다. `B`는 배치, `L`은 관측 길이, `H`는 예측 길이, `C`는 채널 수, `P`는 생성된 feature 수입니다. 실제 미래 정답은 loss 계산에만 사용합니다.
+
+| 설정 | 앞단 feature generator | 뒷단 PFN/MLP |
+| --- | --- | --- |
+| `policy.feature_mode=trainable`, `policy.mode=frozen` | 학습 | 고정 (기존 기본값) |
+| `policy.feature_mode=trainable`, `policy.mode=full` | 학습 | 전체 학습 |
+| `policy.feature_mode=frozen`, `policy.mode=full` | 고정 | 전체 학습 |
+| `policy.feature_mode=frozen`, `policy.mode=head` | 고정 | 출력 head만 학습 |
+| `policy.mode=last_blocks` | feature_mode에 따름 | 마지막 N blocks + head 학습 |
+
+`training.lr`는 앞단 학습률, `policy.pfn_lr`는 뒷단 학습률입니다. 이름은 기존 호환을 위해 유지하며 MLP에도 적용됩니다. `last_blocks`의 N은 `policy.last_n_blocks`입니다. 일반 plugin의 `head`/`last_blocks`는 모듈이 `adaptation_modules(mode, last_n)`을 구현한 경우 사용할 수 있습니다. 양쪽을 모두 고정한 학습 설정은 오류로 처리합니다.
+
+**체크포인트 사용법:** `--init-from`은 새 `--run`에서 가중치를 가져오고 update 0부터 시작합니다. optimizer, sampler, RNG, best-selection은 새 실험으로 초기화합니다. `--load-parts both`(기본값), `features`, `backbone`으로 가져올 부분을 선택하고, 학습 대상은 위 policy로 별도로 지정합니다. `--config` 생략 시 원본 synthetic 체크포인트 설정을 상속합니다. 앞단을 가져올 때 `module` 설정이 같아야 하며, 뒷단을 가져올 때 backend identity와 가중치 구조가 같아야 합니다. PFN→MLP 교체에는 `features`를 사용합니다.
+
+아래 명령은 저장소 루트에서 `pfn-ts` 환경을 활성화한 뒤 실행합니다. `SOURCE`는 사용할 기존 체크포인트로 바꾸고, 각 `--run`은 새 디렉터리를 사용합니다. 원본이 cosine run이어도 새 실험은 아래처럼 `scheduler.name=none`으로 명시해서 이전 update 구간을 상속하지 않도록 합니다. `--max-updates 1000`은 이 새 실험에서 1,000 updates입니다. fine-tuning은 frozen PFN보다 GPU 메모리가 더 필요하므로 예시는 PFN chunk 1로 시작합니다.
+
+```bash
+conda activate pfn-ts
+SOURCE=runs/synthetic/full40_lr0.0001_a4_k16_u40000_s0/last.pt
+
+# 1. 기존 앞단과 PFN 가중치를 로드해서 양쪽을 함께 학습
+python -u scripts/synthetic_experiments.py train \
+  --init-from "$SOURCE" --load-parts both \
+  --run runs/synthetic/full40_joint_finetune --device cuda:0 --max-updates 1000 \
+  --set policy.feature_mode=trainable --set policy.mode=full \
+  --set training.lr=0.0001 --set policy.pfn_lr=0.00001 \
+  --set training.scheduler.name=none \
+  --target-chunk-size 1 --set backbone.task_chunk_size=1
+
+# 2. 기존 앞단을 고정하고 PFN만 학습
+python -u scripts/synthetic_experiments.py train \
+  --init-from "$SOURCE" --load-parts both \
+  --run runs/synthetic/full40_pfn_only --device cuda:0 --max-updates 1000 \
+  --set policy.feature_mode=frozen --set policy.mode=full \
+  --set policy.pfn_lr=0.00001 --set training.scheduler.name=none \
+  --target-chunk-size 1 --set backbone.task_chunk_size=1
+
+# 3. 기존 앞단을 고정하고 PFN 자리에 새 linear 모듈을 넣어서 학습
+python -u scripts/synthetic_experiments.py train \
+  --init-from "$SOURCE" --load-parts features \
+  --run runs/synthetic/full40_linear_only --device cuda:0 --max-updates 1000 \
+  --set backbone.name=mlp --set 'backbone.mlp_hidden_dims=[]' \
+  --set backbone.checkpoint_tasks=false \
+  --set policy.feature_mode=frozen --set policy.mode=full \
+  --set policy.pfn_lr=0.0001 --set training.scheduler.name=none
+```
+
+3번에서 `policy.feature_mode=trainable`로 바꾸면 기존 앞단도 함께 학습합니다. `backbone.mlp_hidden_dims=[64,64]`는 GELU hidden layers를 가진 MLP입니다. 반대로 fine-tuning한 뒷단을 고정하고 앞단만 학습하려면 해당 체크포인트를 `--load-parts both`로 로드하고 `feature_mode=trainable`, `mode=frozen`을 지정합니다. 재학습된 PFN은 이후 고정하더라도 학습된 가중치 전체를 계속 저장합니다.
+
+중단한 새 실험을 그대로 이어갈 때는 해당 디렉터리의 `last.pt`로 재개합니다. 재개 시 학습 대상이나 backend를 바꾸려면 다시 새 run과 `--init-from`을 사용합니다.
+
+```bash
+python -u scripts/synthetic_experiments.py train \
+  --run runs/synthetic/full40_linear_only \
+  --resume runs/synthetic/full40_linear_only/last.pt \
+  --device cuda:0 --max-updates 2000
+```
+
+ETT/legacy run 체크포인트의 가중치도 가져올 수 있습니다. 이 경우 `--config configs/experiment/synthetic_full40.yaml` 등 대상 synthetic 설정을 명시하고, 원본과 같은 `module` 설정 및 `--set strict_synthetic=false`를 지정합니다. 원본의 실제 데이터 노출 이력은 새 체크포인트에 남으며 synthetic-only 모델로 재분류하지 않습니다.
+
+### 바로 실행할 수 있는 linear/MLP 예제
+
+[scripts/mlp_smoke.py](scripts/mlp_smoke.py)는 작은 C20/L8/H4 테스트 corpus를 만들고 **linear 모듈과 앞단을 3 updates 학습**합니다. 외부 데이터나 PFN 체크포인트가 필요 없고 CPU에서 실행됩니다. PyArrow는 `pfn-ts`의 synthetic 환경 의존성입니다. `--out`은 아직 없는 디렉터리를 지정합니다.
+
+```bash
+conda run --no-capture-output -n pfn-ts python -u scripts/mlp_smoke.py \
+  --out artifacts/mlp_smoke_linear
+
+# hidden layers를 추가한 MLP
+conda run --no-capture-output -n pfn-ts python -u scripts/mlp_smoke.py \
+  --out artifacts/mlp_smoke_hidden --hidden-dims 32 32
+```
+
+결과는 `<out>/run/{initial.pt,best.pt,last.pt,history.csv,training_summary.json}`에 저장됩니다. `<out>/train_corpus`, `validation_corpus`, `raw`는 이 테스트가 만든 작은 데이터입니다. 이는 기능 확인용 무작위 fixture이며 예측 성능 실험 결과가 아닙니다.
+
+이미 준비한 C40 corpus에서 앞단과 linear 모듈을 처음부터 학습하는 설정 파일도 제공합니다:
+
+```bash
+python -u scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_full40_mlp.yaml \
+  --run runs/synthetic/full40_linear_from_scratch --device cuda:0 --max-updates 1000
+```
+
+### 코드 위치와 사용자 모듈 연결
+
+| 파일 | 역할 |
+| --- | --- |
+| [src/pfn_ts/model.py](src/pfn_ts/model.py) | `predict_normalized()`가 종류 분기 없이 동일한 backend API 호출, 앞단 freeze와 optimizer groups 관리 |
+| [src/pfn_ts/backbones/base.py](src/pfn_ts/backbones/base.py) | 공통 multi-output 규약, PFN 내부 task 분할·반복·결합, 학습 정책 |
+| [src/pfn_ts/backbones/limix.py](src/pfn_ts/backbones/limix.py) | `forward_scalar()`가 실제 PFN core 실행, 외부 `forward()`는 multi-output |
+| [src/pfn_ts/modules/temporal.py](src/pfn_ts/modules/temporal.py) | 변수별 과거 시간축 Transformer와 시간 query cross-attention |
+| [src/pfn_ts/backbones/mlp.py](src/pfn_ts/backbones/mlp.py) | `SharedMLPBackbone`, linear/MLP 예제와 `make_mlp` factory |
+| [src/pfn_ts/backbones/plugin.py](src/pfn_ts/backbones/plugin.py), [registry.py](src/pfn_ts/backbones/registry.py) | 일반 `torch.nn.Module` factory 연결 |
+| [src/pfn_ts/synthetic/optimization.py](src/pfn_ts/synthetic/optimization.py) | scalar PFN chunk별 역전파와 multi-output 전체 역전파 |
+| [src/pfn_ts/synthetic/checkpoints.py](src/pfn_ts/synthetic/checkpoints.py), [runner.py](src/pfn_ts/synthetic/runner.py) | 선택 로딩, fine-tuned backend 저장/복원, 새 실험/재개 |
+| [configs/backbone/mlp.yaml](configs/backbone/mlp.yaml), [configs/experiment/synthetic_full40_mlp.yaml](configs/experiment/synthetic_full40_mlp.yaml) | MLP 모듈 설정 / C40 실험 설정 |
+
+새 모듈은 다음 함수 규약을 갖는 `nn.Module`이면 됩니다. PFN 전용 클래스 상속은 필요 없습니다. factory 함수의 인자는 `backbone.factory_kwargs`로 전달합니다.
+
+```python
+def forward(self, x_context, y_context, x_query):
+    # x_context: [B,L,P], 관측 시점의 생성된 features
+    # y_context: [B,L,C], 관측값만으로 정규화한 실제 과거 값
+    # x_query:   [B,H,P], 미래 시점에 대해 생성된 features
+    # 반환: 정규화 공간에서의 예측 [B,H,C]
+    ...
+```
+
+```yaml
+backbone:
+  name: plugin
+  factory: your_package.your_module:make_model
+  factory_kwargs: {lookback: 96, hidden_dim: 64}
+  output_mode: multi_output
+policy:
+  feature_mode: frozen
+  mode: full
+  pfn_lr: 0.0001
+```
+
+PFN도 위와 동일한 입력과 출력을 사용합니다. `ScalarBackbone`은 `MultiOutputBackbone`을 상속하고, 내부에서만 `[B,L,C]`를 `B*C`개의 scalar task로 바꿉니다. `backbone.task_chunk_size`개씩 같은 PFN을 호출한 결과를 원래 순서로 모아 `[B,H,C]`를 반환합니다. 채널마다 PFN 가중치를 복제하지 않습니다. `predict()`는 동일한 forward에 activation checkpoint 설정을 적용하는 실행 함수이며 `model.py`는 이 함수만 호출합니다.
+
+기존 일반 `nn.Module` scalar plugin은 `output_mode: scalar`를 그대로 쓸 수 있습니다. plugin 자체의 `[K,L,P], [K,L], [K,H,P] → [K,H]` 호출은 adapter 안으로 감춰지므로, factory가 반환한 backbone의 외부 규약도 항상 multi-output입니다. 직접 작성한 `ScalarBackbone` subclass는 기존 scalar `forward()` 구현을 `forward_scalar()`로 옮겨야 합니다. 기존 PFN·MLP 체크포인트의 parameter 경로와 identity는 유지하여 가중치 변환 없이 불러옵니다.
+
+메모리를 제한하는 synthetic 학습에서는 `iter_task_predictions()`가 같은 전체 입력 3개를 받아 내부 PFN 결과를 chunk별로 제공합니다. 학습 코드는 각 chunk의 loss/backward 후 다음 chunk를 요청합니다. PFN의 반복 호출과 입력 task 구성은 모두 backbone 내부에서 수행합니다. MLP에는 `target_chunk_size`가 적용되지 않고 전체 채널을 한 번에 처리합니다. 사용자 모듈이 C/H/P를 고정하면 해당 크기만 사용할 수 있습니다.
+
+```python
+# PFN 또는 MLP: 동일한 입력, 동일한 출력
+features, z, stats = model.make_features(inputs)
+prediction_normalized = model.backbone.predict(
+    features.x_context,  # [B,L,P]
+    z,                   # [B,L,C]
+    features.x_query,    # [B,H,P]
+)
+prediction = stats.denormalize(prediction_normalized)  # [B,H,C]
+```
+
+예제 MLP는 각 채널의 L개 관측값, 생성된 context/query features의 평균·RMS를 입력으로 하는 shared network입니다. `hidden_dims=[]`는 이 입력에 적용되는 단일 `nn.Linear`입니다. 한 번의 forward로 모든 `[B,H,C]` 값을 계산하며 **L만 고정**, C/H/P는 가변이므로 같은 가중치로 C40→C7 평가도 가능합니다. 열 정보를 pooling하는 간단한 baseline이므로 PFN과 같은 표현력이나 성능을 가정하지 않습니다.
+
+### Temporal Transformer의 의미
+
+`temporal.py`의 `TransformerEncoderLayer`는 **관측한 과거 시점들을 서로 참고하게 만드는 블록 하나**입니다. `TransformerEncoder(layer, n_layers)`는 그 구조를 n_layers개 쌓습니다. 여러 층은 각각 별도 parameter를 갖습니다. 현재 C40 실험의 D=64, A=4, n_layers=1을 예로 들면 다음과 같습니다.
+
+| 인자 | 의미 |
+| --- | --- |
+| `D=64` | 각 시점의 내부 표현이 64차원 |
+| `A=4` | attention head 4개, head당 16차원. 변수 개수 C와 별개 |
+| `dim_feedforward=4*D` | 각 시점에 적용하는 FFN이 `64 → 256 → 64` |
+| `activation='gelu'` | FFN 두 Linear 사이의 비선형 활성화 |
+| `dropout=cfg['dropout']` | 학습 시 dropout 확률 |
+| `batch_first=True` | encoder 입출력 순서 `[시퀀스 묶음, 시간, D]` |
+| `norm_first=True` | attention과 FFN에 입력하기 전에 LayerNorm 적용 |
+| `enable_nested_tensor=False` | 가변 길이/padding 처리에 쓰이는 nested tensor 자동 변환을 끔 |
+
+이 코드의 시퀀스 묶음 크기는 B가 아니라 **B*C**입니다. 각 변수를 별도의 길이 L 시계열로 취급하며 동일한 encoder 가중치를 사용합니다.
+
+```text
+관측값 z [B,L,C]
+  → 값 embedding + 시간 embedding [B,L,C,D]
+  → 변수별 시계열로 재배열 [B*C,L,D]
+  → TransformerEncoder: 과거 L개 시점 사이 self-attention
+  → memory [B,C,L,D]
+  → 과거/미래 시각 query의 cross-attention
+  → 공통 feature table Xc [B,L,P], Xq [B,H,P]
+  → PFN 또는 MLP (+ 관측값 z [B,L,C])
+  → 예측 [B,H,C]
+```
+
+블록 하나의 계산은 대략 `u = x + Attention(LayerNorm(x))`, `out = u + FFN(LayerNorm(u))`입니다(dropout 생략). 길이 L과 표현 차원 D는 블록 전후에 유지됩니다. 시간축 attention이므로 이 단계에서 변수 간 attention을 직접 수행하지 않습니다. Encoder에는 이미 관측한 과거 값만 들어가므로 causal mask 없이 전체 과거를 참고합니다. 미래 query에는 시각 정보만 제공하며 미래 정답은 제공하지 않습니다. 이 Transformer는 feature generator의 일부여서 `policy.feature_mode=frozen`이면 함께 고정됩니다.
+
+## Mixed C10/20/40/80/160 MLP 사전학습 → frozen PFN 전환 실험
+
+여기서 10/20/40/80/160은 시계열의 변수 수 **C**입니다. 앞단이 만드는 공통 feature 수는 `P=9+4*C`로, 각각 **49/89/169/329/649**입니다. ETTh1/2 평가는 원래 변수 7개와 P=37을 사용합니다.
+
+기존 전체 C160 corpus(`assets/synthetic/timepfn_train`, correlated 15,000개·independent 20,000개 원본 시계열)를 그대로 사용합니다. C별 데이터를 별도로 생성하지 않고 매 episode에서 C개 채널을 무작위로 선택합니다. Context와 target에는 같은 채널 인덱스를 적용합니다. C160 원본의 모든 row/window가 샘플링 대상이며 row cap은 없습니다. 채널 선택을 명시하는 `mixed_channels` profile을 추가했고, 기존 `full40/full160` 실험의 전체 채널 사용 규칙은 유지합니다.
+
+| 단계 | 앞단 | 뒷단 | 학습 데이터/예산 | 평가할 체크포인트 |
+| --- | --- | --- | --- | --- |
+| MLP 사전학습 | 새로 초기화 후 학습 | MLP `[128,128]` 학습 | C10/20/40/80/160 혼합, 20,000 updates | synthetic validation의 MLP `best.pt`에서 앞단 선택 |
+| PFN 교체 직후 | MLP에서 가져온 가중치 | 원본 pretrained LimiX, frozen | optimizer update **0회** | PFN run의 `initial.pt` → ETTh1/2 test |
+| 앞단 안정화 | 앞단만 학습 | 같은 PFN 가중치, frozen | 기존 C40 corpus, 200 updates, LR=1e-5 | PFN run의 **`last.pt`(200)** → ETTh1/2 test |
+
+MLP는 batch 16·gradient accumulation 5입니다. 각 optimizer update에서 다섯 C를 한 번씩 섞인 순서로 방문하므로 **C별로 16 episodes, 총 80 episodes/update**입니다. C별 normalized MSE에 동일한 20% 가중치를 줍니다. C160의 원소 수가 많다는 이유로 loss 비중을 늘리지 않습니다. 20,000 updates는 총 160만 episode 추출입니다. 검증은 별도 validation corpus의 고정 window 32개를 각 C에서 평가하며, C별 점수와 동일 가중 평균을 저장합니다. 채널 선택 RNG/순서/cursor도 checkpoint에 저장해 resume 결과를 재현합니다.
+
+앞단 안정화는 batch 1·누적 4·target chunk 2, 200 updates(800 episodes)입니다. 검증은 64개 고정 C40 episodes로 50 updates마다 실행합니다. 초기/최종 test 비교를 위한 추가학습 예산은 미리 고정하며, test 점수는 학습·중단·체크포인트 선택에 입력하지 않습니다. `best.pt`도 별도로 남기지만 기본 파이프라인의 사후 비교는 고정 200 updates의 `last.pt`를 사용합니다. MLP에서 학습한 표현이 PFN에서도 유용한지는 교체 직후와 안정화 후 평가로 확인하는 실험입니다.
+
+설정 파일:
+
+- [synthetic_mixed_mlp.yaml](configs/experiment/synthetic_mixed_mlp.yaml): 앞단/MLP 공동 학습, C 혼합.
+- [synthetic_mlp_to_pfn40.yaml](configs/experiment/synthetic_mlp_to_pfn40.yaml): PFN 고정, C40 앞단 학습.
+- [mixed.py](src/pfn_ts/synthetic/mixed.py): 채널 혼합 sampler와 고정 paired validation.
+- [run_mixed_mlp_pfn.sh](scripts/run_mixed_mlp_pfn.sh): 아래 모든 단계를 순서대로 실행.
+
+2026-10-21 로컬 H200에서 기존 두 학습을 유지한 채 짧은 FP32 메모리 측정을 수행했습니다. GPU 전체 140.4GiB 중 약 57.7GiB가 비어 있었고 이용률은 100%였습니다. MLP batch16·C 혼합 5회 누적은 최대 reserved **5.63GiB**, frozen PFN C40·batch1·chunk2는 **9.33GiB**였습니다. 원본 기록은 [mixed_mlp_pfn_profile_extended.json](artifacts/mixed_mlp_pfn_profile_extended.json)에 있습니다. PFN 측정은 누적 1회이며, 누적 4회는 각 microbatch backward 후 graph를 해제합니다. 현재 GPU 공유 부하에서 단회 시간 측정은 전체 실험 소요시간을 보장하지 않습니다.
+
+실행 스크립트는 [with_gpu_budget.py](scripts/with_gpu_budget.py)로 각 단계의 PyTorch allocator를 **14GiB**로 제한합니다. 실행 전 여유가 budget+8GiB보다 작으면 실행하지 않습니다. CUDA context 등 allocator 외부 메모리는 이 상한에 포함되지 않습니다. 다섯 단계를 동시에 띄우지 않고 순서대로 실행합니다.
+
+새 tmux에서 전체 실행:
+
+```bash
+cd /home1/irteam/data-vol1/pfn_ts_lab
+tmux new-session -s mixed-mlp-pfn
+```
+
+열린 tmux 안에서:
+
+```bash
+bash scripts/run_mixed_mlp_pfn.sh all runs/synthetic/mixed_mlp_to_pfn_s0 \
+  2>&1 | tee -a artifacts/mixed_mlp_to_pfn_s0.log
+```
+
+`Ctrl+b`, `d`로 detach하고 `tmux attach -t mixed-mlp-pfn`으로 다시 접속합니다. 중단 후 같은 `all` 명령을 다시 실행하면 `last.pt`에서 학습을 재개하고 완료된 데이터셋 평가는 건너뜁니다. 같은 실험 root를 동시에 두 번 실행하지 마세요. 새 seed/설정 실험은 다른 root를 사용합니다.
+
+단계별 실행도 가능합니다.
+
+```bash
+EXP=runs/synthetic/mixed_mlp_to_pfn_s0
+bash scripts/run_mixed_mlp_pfn.sh mlp        "$EXP"
+bash scripts/run_mixed_mlp_pfn.sh initialize "$EXP"
+bash scripts/run_mixed_mlp_pfn.sh eval-before "$EXP"
+bash scripts/run_mixed_mlp_pfn.sh adapt      "$EXP"
+bash scripts/run_mixed_mlp_pfn.sh eval-after "$EXP"
+```
+
+`initialize`는 MLP의 `best.pt`에서 **features만** 가져와 새 PFN run의 `initial.pt/last.pt/best.pt`를 update 0에 저장합니다. Synthetic 초기 검증은 하지만 optimizer update와 학습 sampling은 하지 않습니다. 이후 `train --resume`이 동일한 초기 상태에서 앞단 학습을 시작합니다. 이 명령은 기존 fine-tuning 중인 PFN run의 가중치를 사용하지 않습니다.
+
+실행되는 주요 명령은 다음과 같습니다. 직접 실행할 때도 GPU budget wrapper를 앞에 붙이는 것을 권장합니다.
+
+```bash
+python -u scripts/synthetic_experiments.py train \
+  --config configs/experiment/synthetic_mixed_mlp.yaml \
+  --run "$EXP/mlp_mixed" --device cuda:0
+
+python -u scripts/synthetic_experiments.py initialize \
+  --config configs/experiment/synthetic_mlp_to_pfn40.yaml \
+  --init-from "$EXP/mlp_mixed/best.pt" --load-parts features \
+  --run "$EXP/pfn_c40" --device cuda:0
+
+python -u scripts/synthetic_experiments.py evaluate \
+  --checkpoint "$EXP/pfn_c40/initial.pt" --datasets ETTh1 ETTh2 \
+  --device cuda:0 --split test --allow-test --stride 1 --batch-size 1 \
+  --out "$EXP/pfn_c40/manual_eval_before"
+
+python -u scripts/synthetic_experiments.py train \
+  --run "$EXP/pfn_c40" --resume "$EXP/pfn_c40/last.pt" --device cuda:0
+
+python -u scripts/synthetic_experiments.py evaluate \
+  --checkpoint "$EXP/pfn_c40/last.pt" --datasets ETTh1 ETTh2 \
+  --device cuda:0 --split test --allow-test --stride 1 --batch-size 1 \
+  --out "$EXP/pfn_c40/manual_eval_after"
+```
+
+자동 스크립트의 평가 결과는 `$EXP/pfn_c40/eval_before_ETTh1/ETTh1/B2_test/metrics.json`처럼 저장하며 `before/after`, `ETTh1/ETTh2` 네 조합이 생깁니다. 예측 배열, horizon별/변수별 지표도 같은 폴더에 저장됩니다. ETTh 평가는 L=96/H=96, C=7, 공식 test 구간의 2,785개 시작점과 train-split std 지표를 사용합니다.
 
 ## One training run on two GPUs
+
+The same `--target-devices` option works with upstream `--length-mode` and
+`--length-pairs` sampling. Length/channel ordering, per-microbatch weighting,
+scheduler and checkpoint state remain owned by the original runner. See the
+[length-mixture GPU 4/6 instructions](docs/LENGTH_MIXTURE_TRAINING.md#gpu-46에서-하나의-길이-혼합-학습)
+and [unchanged C40 length recipe with GPU placement](configs/experiment/synthetic_full40_lengths_gpu46.yaml).
+The [integrated verification](artifacts/target_parallel_lengths_gpu46_verification_20261028.json)
+records exact real-PFN agreement at all five length pairs and a 1.875x speedup
+for its explicitly recorded C7/C10 diagnostic mixture. The earlier full160 result
+below records the pre-merge fixed-length audit separately.
 
 `--target-devices cuda:4 cuda:6` splits the existing ordered PFN target chunks
 between two persistent processes. Both GPUs see every input feature. The primary
@@ -142,7 +410,22 @@ bash scripts/prepare_timepfn_data.sh --check
 bash scripts/prepare_timepfn_data.sh
 ```
 
-`--check` checks dependencies, pinned source, numeric recipe, destinations and CLI configuration without generating trajectories. Full generation uses the separate `timepfn-generator` environment; import/audit use `pfn-ts`. Both environments and the pinned source must already be prepared using the setup below. Use `bash scripts/prepare_timepfn_data.sh --help` for output-path options.
+`--check` checks dependencies, numerical backend, pinned source, numeric recipe, destinations and CLI configuration without generating trajectories. Full generation uses the separate `timepfn-generator` environment; import/audit use `pfn-ts`. Both environments and the pinned source must already be prepared using the setup below. Use `bash scripts/prepare_timepfn_data.sh --help` for output-path options.
+
+The generator environment pins NumPy 1.26.4. On the local Intel server, the older NumPy 1.23.5 wheel's OpenBLAS 0.3.20 Cooperlake path returned invalid eigenvectors for finite GP covariance matrices. Training row 6 overflowed during float32 conversion even though its latent float64 samples were finite. NumPy 1.26.4 passed the same reproduction. The wrapper now checks a deterministic 128-point RBF eigendecomposition before writing outputs and in each worker, and records NumPy/BLAS details in generation manifests. This preserves the official kernels, seeds and mixing functions; no sample rejection, clipping or missing-value filling is added. Floating-point results can differ between numerical backends, so regenerate both banks with the repaired environment.
+
+For an existing environment and an interrupted `experiment_recipe_v1` run:
+
+```bash
+conda run -n timepfn-generator python -m pip install 'numpy==1.26.4'
+conda run -n timepfn-generator python -m pip check
+bash scripts/prepare_timepfn_data.sh --check --workers 8 \
+  --raw-root assets/synthetic/raw/experiment_recipe_v2
+bash scripts/prepare_timepfn_data.sh --workers 8 \
+  --raw-root assets/synthetic/raw/experiment_recipe_v2
+```
+
+Keep the interrupted files for diagnosis; they are not a complete corpus and must not be reused. Changing packages does not repair an already running Python process; start a new generation command after the update.
 
 Generation is CPU NumPy/SciPy GP sampling, so a GPU is not needed for preparation. The wrapper sets bounded BLAS/OpenMP threads and uses unbuffered Python with `conda run --no-capture-output` so progress is visible. Do not treat silence while one GP is sampled as completion. A successful raw file has `.manifest.json` and `.realizations.jsonl` sidecars. An interrupted Arrow without its manifest is incomplete and cannot be imported into the full profile. To retry after interruption, choose a new raw directory with `--raw-root assets/synthetic/raw/experiment_recipe_v2`; retain the partial directory for inspection.
 
@@ -162,7 +445,7 @@ bash scripts/prepare_timepfn_data.sh --workers 8 \
 
 If a sequential preparation is already running, let it finish or stop it in its terminal before starting the alternative above. Changing the script or setting environment variables in another terminal does not change the running process. The new raw directory preserves its partial files; interrupted generation is not resumed. Standalone `official-generate` also accepts `--workers N`.
 
-Run from the repository root. Existing LimiX jobs use the `pfn-ts` environment. Keep the upstream NumPy/Python/Torch dependency versions in their separate environment:
+Run from the repository root. Existing LimiX jobs use the `pfn-ts` environment. Keep the generator's pinned dependencies, including the NumPy numerical-backend fix above, in their separate environment:
 
 ```bash
 conda env create -f environment-timepfn-generator.yml
@@ -253,6 +536,16 @@ conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.
 
 ## Profile, train, resume and evaluate
 
+Prepare the official LimiX-16M checkpoint and the experiment's code revision from the repository root. After reviewing the [model license](https://huggingface.co/stable-ai/LimiX-16M/blob/main/LICENSE.txt), run:
+
+```bash
+conda run --no-capture-output -n pfn-ts python -u scripts/bootstrap_limix.py \
+  --device cuda:0 --accept-limix-license \
+  --revision 9d78c1b420b29a75d9e0149b08399927c1be2457
+```
+
+The bootstrap downloads the checkpoint, verifies its fixed SHA256, and requires strict weight loading plus an input-gradient probe. Successful installation writes `assets/checkpoints/limix16m/LimiX-16M.ckpt`, `assets/checkpoints/limix16m/manifest.json` and `vendor/limix`; the default synthetic configuration reads that manifest. This is separate from CPU data generation. When `CUDA_VISIBLE_DEVICES=0` selects the intended physical GPU, use `cuda:0` inside the process.
+
 First profile the actual raw LimiX at L=H=96, C=160, P=649. Choose a free device explicitly. The profile writes one-update time, peak GPU memory, target coverage 160/160, X gradients, module gradients and frozen state hashes. A missing GPU or feature-cap failure is reported as not run/blocked or an error; debug_ridge does not certify LimiX. The diagnostic input fixture is random full160 context/targets, not a generated full corpus or a training result. The inspected legacy native LimiX label-mask implementation confuses the target-task batch axis with the time axis for overly large chunks; this path explicitly rejects chunk sizes above L=96. The default chunk size 1 respects that constraint and keeps every target.
 
 Both the training target-chunk path and `backbone.task_chunk_size` used by ordinary validation/evaluation are guarded. "FP32" means FP32 parameters, feature-generator computation and no AMP: the inspected native LimiX label encoder contains an explicit float16 intermediate, which is separately disclosed in numerical evidence rather than described as entirely FP32 arithmetic.
@@ -279,6 +572,137 @@ To evaluate the final optimization state separately, use the same `evaluate` com
 
 Evaluation writes `metrics.json`, `predictions.npz`, `origins.csv`, `per_horizon.csv`, `per_variable.csv` per dataset/variant, plus `evaluation_protocol.json`, with checkpoint identity and training/selection exposure. Shape compatibility for C=160,7,1,16 is distinct from any measured 160-to-7 performance generalization.
 
+For the same fine-tuned PFN with 512 observed rows and the existing 96-step horizon:
+
+```bash
+python -u scripts/synthetic_experiments.py evaluate \
+  --checkpoint runs/synthetic/full40_pfn_only/best.pt --datasets ETTh1 ETTh2 \
+  --context-length 512 --batch-size 4 --task-chunk-size 28 \
+  --variants B2 --data-root assets/data --split test --allow-test --stride 1 --device cuda:0 \
+  --out runs/synthetic/full40_pfn_only/eval_L512_H96
+```
+
+`--context-length` (alias `--lookback`) changes only the observed evaluation window; its default is the saved training lookback. Model weights, training config, time-feature scale and 96-step horizon stay unchanged. With the standard ETTh splits, L96 and L512 use the same test origins and train-fitted metric scaling; context-local input normalization uses the requested window. `--task-chunk-size` overrides PFN task batching only during evaluation and otherwise defaults to the checkpoint setting. Larger batches/chunks use more GPU memory. Metrics and `evaluation_protocol.json` record training/evaluation lengths and the effective batch/chunk settings. A longer window requires a backend that supports variable context lengths, as the PFN does; the fixed-input MLP does not.
+
+### Continue the completed C40 run with cosine decay
+
+The completed C40 experiment can reuse its corpus, model, AdamW moments, sampler position and RNG state for another 40,000 updates. Run the following from the repository root with the `pfn-ts` environment active. Select a GPU visible in the current environment with `CUDA_VISIBLE_DEVICES` (check `nvidia-smi -L`); its index may differ from the host `/dev/nvidia*` filename, and the selected GPU is `cuda:0` inside the process. The examples below use the current environment's sole visible GPU, index 0.
+
+```bash
+conda activate pfn-ts
+RUN=runs/synthetic/full40_lr0.0001_a4_k16_u40000_s0
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 \
+python -u scripts/synthetic_experiments.py train \
+  --run "$RUN" --resume "$RUN/last.pt" \
+  --max-updates 80000 --device cuda:0 \
+  --start-cosine-decay --cosine-min-lr 0.00001
+```
+
+Omitting `--config` during resume loads the complete saved configuration, including C40, p4, batch size 1, accumulation 4, target chunk size 16, the existing validation protocol and disabled early stopping. `--max-updates 80000` means 80,000 total updates, not 80,000 additional updates. The run directory keeps its original `u40000` name. On the completed 40,000-update checkpoint, this starts at the saved `training.lr=0.0001`, with `start_update=40000`, `end_update=80000` and `min_lr=0.00001`. The first additional optimizer update uses 0.0001. The scheduler computes the next update's LR after each successful optimizer update, reaching 0.00001 after update 80,000. No new corpus generation is needed.
+
+`--start-cosine-decay` explicitly permits a one-time change from `scheduler.name: none` to `cosine`. Only this transition also permits changing the starting LR with `--set training.lr=...`; architecture, data, seed, optimizer settings and selection protocol remain subject to the ordinary resume checks. Applying the transition flag to an already-cosine checkpoint is rejected. Before changing the run, the transition saves the previous `last.pt`, `best.pt` when present, `config.json`, `protocol.json` and `training_summary.json` when present under `schedule_transitions/update_0040000/`. The original `initial.pt` stays in place. Best-model selection continues across the entire run, so the existing `best.pt` remains selected until a later synthetic validation strictly improves on it.
+
+If the cosine continuation is interrupted, resume with the saved configuration and schedule, omitting both transition flags:
+
+```bash
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 \
+python -u scripts/synthetic_experiments.py train \
+  --run "$RUN" --resume "$RUN/last.pt" \
+  --max-updates 80000 --device cuda:0
+```
+
+The persisted `start_update` and `end_update` are independent of later `max_updates` extensions. Extending this cosine run past update 80,000 keeps LR at `min_lr`; it does not stretch or restart the decay. `history.csv` records `lr` used for the completed update and `next_lr` prepared for the next update. Historical rows from older checkpoints leave these newly added columns blank.
+
+For a new run, the equivalent scheduler configuration is explicit:
+
+```yaml
+training:
+  lr: 0.0001
+  scheduler:
+    name: cosine
+    start_update: 0
+    end_update: 80000
+    min_lr: 0.00001
+```
+
+Schedule computation and saved state live in [schedules.py](src/pfn_ts/synthetic/schedules.py), configuration validation in [config.py](src/pfn_ts/synthetic/config.py), CLI parsing and saved-config loading in [cli.py](src/pfn_ts/synthetic/cli.py), and resume guards, transition snapshots and optimizer integration in [runner.py](src/pfn_ts/synthetic/runner.py). The commands above are instructions for launching training; updating the code or documentation does not launch a run.
+
+## Paired synthetic channel diagnostic during training
+
+`diagnose-channels` is a separate evaluation process. It does not change training
+data, the 40-target training loss, the trainer's validation/selection settings, or
+any source checkpoint. It first copies the supplied checkpoints and fixed
+validation manifest into its own output directory, so replacement of the live
+`last.pt` or `best.pt` cannot change the model being evaluated.
+
+The diagnostic uses the existing held-out synthetic validation episodes. For each
+episode it fixes seven channel IDs using `--channel-seed`, then slices the already
+noised 40-channel batch. The time window, timestamps, selected targets, and their
+context/noise values are therefore identical in the paired comparison.
+
+| Condition | Input channels | Scored targets |
+| --- | --- | --- |
+| Syn-Val-40 | All 40 | All 40 |
+| Full-40-same-7 | All 40 | The fixed seven |
+| Syn-Val-7 | The fixed seven | The same seven |
+
+Compare **Full-40-same-7 against Syn-Val-7** to hold the target identities constant.
+Syn-Val-40 retains the original all-target reference. Results report both
+context-normalized MSE and MAE, overall and separately for `independent` and
+`correlated` episodes. The difference combines information removal with input
+width changes; it does not by itself establish an architectural defect.
+
+For the current run, compare its own random `initial.pt`, its archived 40,000-update
+state, and a snapshot of the latest continuation state:
+
+```bash
+conda activate pfn-ts
+RUN=runs/synthetic/full40_lr0.0001_a4_k16_u40000_s0
+OUT=artifacts/synthetic_channels_check01
+
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 \
+python -u scripts/synthetic_experiments.py diagnose-channels \
+  --checkpoints \
+    "$RUN/initial.pt" \
+    "$RUN/schedule_transitions/update_0040000/last.pt" \
+    "$RUN/last.pt" \
+  --out "$OUT" \
+  --device cuda:0 \
+  --subset-channels 7 \
+  --channel-seed 910007 \
+  --task-chunk-size 1 \
+  --cuda-memory-fraction 0.10
+```
+
+Without `--max-episodes`, all original fixed validation episodes are used (256 in
+this run). For a short functionality/memory check use a different output directory
+and add `--max-episodes 8`. The subset retains both synthetic families. Channel
+IDs for an original episode remain the same across the short and full checks.
+Use a new `--out` for each later checkpoint comparison and keep `--channel-seed`
+unchanged. A single early comparison cannot establish a plateau; repeated
+measurements at later updates are needed.
+
+The process uses evaluation mode, no gradients, batch size one and target task
+chunk size one. The CUDA memory fraction limits this evaluation process's PyTorch
+allocator, not the training process or all CUDA allocations. Check available
+memory before launching; concurrent evaluation shares GPU compute and can slow
+training. A local two-episode probe while training was active used about 0.42 GiB
+of peak PyTorch reserved memory, with roughly 67 GiB free before the probe.
+A subsequent three-checkpoint/eight-episode integration check was observed at
+about 1.4 GiB of total process GPU memory, including the CUDA context.
+
+`summary.csv` contains condition/family scores, `per_episode.csv` contains paired
+episode scores, and `report.json` records checkpoint steps, hashes, settings and
+comparisons against the supplied initial checkpoint. Checkpoint copies and the
+fixed channel/task manifest remain under the diagnostic output directory.
+
+The trainer itself continues to replace `last.pt` every 50 updates in this run
+and replace `best.pt` only when its original synthetic validation improves.
+`initial.pt` remains unchanged; `schedule_transitions/update_0040000/` preserves
+the pre-cosine checkpoints. Evaluation snapshots do not turn on periodic
+checkpoint archival for training.
+
 ## Fixed validation and protocol guards
 
 Training defaults to independent synthetic validation with immutable episode/crop/noise manifest (32 episodes, seed 910001). Multiplicative N(1,0.1) noise is drawn separately for context and targets; validation noise seeds are fixed, while training noise follows checkpointed sampler RNG. Train/val share no source row, GP realization or latent realization. Overlapping independent channel groups are formed only after the base banks are separated. Within each trajectory a crop contains [96 observed | 96 future]; trajectories are never concatenated. TimeFeatures maps each synthetic sample index to one elapsed hour and retains scale_hours=96 irrespective of query horizon.
@@ -299,7 +723,28 @@ conda run --no-capture-output -n pfn-ts python -u scripts/synthetic_experiments.
 
 `none` creates last/initial states but no validation-best `best.pt`, and requires disabled early stopping. Strict mode cannot open any real validation CSV or use real statistics for training/selection. `--selection-source real` explicitly records `validation.metric=target_train_standardized_mse`; synthetic selection requires `context_normalized_mse`. Direct YAML/--set changes must also specify the matching metric. Real gradient, selection and monitoring exposure are separate checkpoint provenance fields. Strict describes this run's gradient and selection protocol; earlier architecture/hyperparameter exploration using ETT and unaudited raw PFN pretraining data remain disclosed.
 
-Fresh checkpoints use format_version=3 and `fresh_suite=pfn-ts-synthetic-fresh-full160-v1`. They atomically save module state/config, raw PFN source/checksum/frozen digest, optimizer/update state, RNG, sampler/curriculum cursor, fixed validation/corpus identities, selection/best phase and step, patience count, runtime/coverage. Opt-out real validation additionally fingerprints the CSV, benchmark train statistics and selected origins and verifies them during validation and resume. An interrupted partial optimizer update rolls weights, optimizer, sampler and RNG back to the last completed update. Same-run resume can extend max_updates and change execution device; changing data identity, C, seed, selection protocol or architecture is refused. Legacy checkpoints are not reclassified as fresh; their original loaders remain available. Training never reads test result files.
+Synthetic checkpoints retain format_version=3 and `fresh_suite=pfn-ts-synthetic-fresh-full160-v1` for compatibility. They atomically save module state/config, backend identity/digest, optimizer/update state, RNG, sampler/curriculum cursor, fixed validation/corpus identities, selection/best phase and step, patience count, runtime/coverage. Fine-tuned PFNs and all MLP/plugin backends additionally store `backbone_state`; original frozen-PFN checkpoints without it remain readable. Explicit initialization records source path/hash, selected parts and ancestry. Opt-out real validation additionally fingerprints the CSV, benchmark train statistics and selected origins and verifies them during validation and resume. An interrupted partial optimizer update rolls feature/backend weights, optimizer, sampler and RNG back to the last completed update. Ordinary same-run resume can extend max_updates and change execution device; the explicit `--start-cosine-decay` transition additionally permits a constant-to-cosine schedule and an optional starting-LR change. Changing data identity, C, seed, selection protocol or architecture requires a new run with `--init-from`. Legacy checkpoints retain their provenance; their original loaders remain available. Training never reads test result files.
+
+To change task batching in an existing frozen native LimiX run, use the explicit
+resume-only `--retune-task-chunks` option (frontend `module.dropout` must be zero):
+
+```bash
+python -m pfn_ts.synthetic.cli train --run "$RUN" --resume "$RUN/last.pt" \
+  --retune-task-chunks --target-chunk-size 4 --set backbone.task_chunk_size=4
+```
+
+Choose chunk sizes by profiling the actual channel count and available GPU memory;
+the example is not a memory or speed guarantee. Training uses `target_chunk_size`,
+while validation uses `backbone.task_chunk_size`. At least one must change, and
+both must be positive integers no larger than the lookback. Before continuing,
+the trainer archives the prior last/best checkpoints and configuration under
+`execution_transitions/update_<update>/` and records the old/new sizes in provenance.
+Further retunes before the next completed update use `_02`, `_03`, etc. suffixes,
+so reducing chunks after a failed update preserves every prior snapshot.
+Optimizer, scheduler, sampler, RNG, update count and selection history are retained;
+`initial.pt` is unchanged. All targets and loss weighting remain the same, although
+FP32 rounding can change. Other protocol changes remain prohibited. Omit
+`--retune-task-chunks` on later resumes once the new sizes are saved.
 
 ## Migration and validation evidence
 

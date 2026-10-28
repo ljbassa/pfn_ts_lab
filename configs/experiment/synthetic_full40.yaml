@@ -1,0 +1,18 @@
+# First C40 experiment: 40,000 updates, batch1/accumulation4, fixed lr1e-4.
+# Chunk16 was measured and checked against chunk1 on the local H200.
+includes:
+  - synthetic_full20.yaml
+profile_name: full40
+data:
+  train_corpus: assets/synthetic/timepfn40_train
+  validation_corpus: assets/synthetic/timepfn40_validation
+  channels: 40
+run:
+  output_dir: runs/synthetic/full40_lr0.0001_a4_k16_u40000_s0
+backbone:
+  task_chunk_size: 16
+training:
+  max_updates: 40000
+  target_chunk_size: 16
+validation:
+  channels: 40

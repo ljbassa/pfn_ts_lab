@@ -1,0 +1,13 @@
+backbone:
+  name: mlp
+  manifest: null
+  task_chunk_size: 7
+  checkpoint_tasks: false
+  feature_seed: 12345
+  factory: null
+  factory_kwargs: {}
+  output_mode: multi_output
+  feature_normalization: context
+  # [] selects a single linear layer; lookback comes from data.lookback.
+  mlp_hidden_dims: [64, 64]
+  mlp_dropout: 0.0

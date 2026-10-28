@@ -32,12 +32,12 @@ def debug_model(*, dropout=0.0):
     return TemporalPFN(cfg).train()
 
 
-def batch(*, channels=7, batch_size=2, seed=724):
+def batch(*, channels=7, batch_size=2, seed=724, lookback=8, horizon=5):
     rng = torch.Generator().manual_seed(seed)
-    context = torch.randn(batch_size, 8, channels, generator=rng)
-    target = torch.randn(batch_size, 5, channels, generator=rng)
-    times = torch.arange(13, dtype=torch.float64).expand(batch_size, -1)
-    return EpisodeBatch(ForecastInputs(context, times[:, :8], times[:, 8:]),
+    context = torch.randn(batch_size, lookback, channels, generator=rng)
+    target = torch.randn(batch_size, horizon, channels, generator=rng)
+    times = torch.arange(lookback + horizon, dtype=torch.float64).expand(batch_size, -1)
+    return EpisodeBatch(ForecastInputs(context, times[:, :lookback], times[:, lookback:]),
                         target, torch.arange(batch_size))
 
 
@@ -108,7 +108,9 @@ def test_persistent_worker_preserves_three_adamw_updates_and_rng(dropout):
             assert_exact_gradients(parallel, reference)
             # Fourteen targets form five chunks; a chunk crosses episode 0 -> 1.
             for key in ('target_tasks', 'target_elements', 'target_chunks',
-                        'target_coverage', 'feature_count', 'loss_divisor'):
+                        'target_coverage', 'feature_count', 'loss_divisor',
+                        'target_chunking_applied', 'output_mode', 'scalar_task_core',
+                        'backbone_gradients'):
                 assert report[key] == expected_report[key]
             assert report['target_chunks'] == 5
             assert report['ordered_chunk_accumulation'] is True
@@ -158,13 +160,13 @@ def test_single_chunk_fallback_matches_reference_and_preserves_rng():
     assert torch.equal(torch.random.get_rng_state(), before)
 
 
-def test_worker_input_failure_propagates_and_closes_child():
+def test_nonfinite_input_failure_propagates_and_closes_child():
     model = debug_model()
     value = batch(batch_size=2, channels=3)
-    # Parent owns episode 0; only the worker's episode contains invalid input.
+    # The backend validates complete inputs before partitioning scalar tasks.
     value.inputs.z_context[1].fill_(float('nan'))
     initial_pids = active_pids()
-    with pytest.raises(RuntimeError, match='NaN|Inf|finite|worker'):
+    with pytest.raises((ValueError, RuntimeError), match='NaN|Inf|finite|worker'):
         with TargetParallelExecutor(model, ['cpu', 'cpu']) as executor:
             executor.backward(value, target_chunk_size=1)
     assert active_pids() == initial_pids
