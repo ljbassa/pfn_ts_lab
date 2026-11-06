@@ -213,23 +213,40 @@ def _archive_schedule_transition(run, update, record):
             shutil.rmtree(temporary)
 
 
-def _upgrade_history(history, fields):
-    """Append LR columns atomically; old rows retain unknown LR as empty cells."""
+def _upgrade_history(history, fields, *, resume_update=None):
+    """Align history with the checkpoint, preserving any uncommitted rows."""
     with history.open(newline='') as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames == fields:
-            return
-        if reader.fieldnames != [key for key in fields if key not in ('lr', 'next_lr')]:
+        header = reader.fieldnames
+        if header not in (fields, [key for key in fields if key not in ('lr', 'next_lr')]):
             raise ValueError('Unexpected training history header; cannot safely append')
-        temporary = history.with_suffix('.csv.tmp')
+        rows = list(reader)
+    retained = rows if resume_update is None else [
+        row for row in rows if int(row['global_update']) <= resume_update]
+    if len(retained) != len(rows):
+        # A process may stop after logging an update but before saving last.pt.
+        # Keep the exact original file before replaying those updates on resume.
+        archives = history.parent / 'history_archives'
+        archives.mkdir(exist_ok=True)
+        descriptor, backup = tempfile.mkstemp(
+            prefix=f'before_resume_{resume_update:07d}_', suffix='.csv', dir=archives)
+        os.close(descriptor)
         try:
-            with temporary.open('w', newline='') as output:
-                writer = csv.DictWriter(output, fieldnames=fields)
-                writer.writeheader()
-                writer.writerows(reader)
-            os.replace(temporary, history)
-        finally:
-            temporary.unlink(missing_ok=True)
+            shutil.copy2(history, backup)
+        except BaseException:
+            Path(backup).unlink(missing_ok=True)
+            raise
+    elif header == fields:
+        return
+    temporary = history.with_suffix('.csv.tmp')
+    try:
+        with temporary.open('w', newline='') as output:
+            writer = csv.DictWriter(output, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(retained)
+        os.replace(temporary, history)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def train(config, run, resume=None, max_runtime_hours=None, *,
@@ -417,7 +434,7 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
         fields += ['length_pairs', 'forecast_values']
     history = run / 'history.csv'
     if saved:
-        _upgrade_history(history, fields)
+        _upgrade_history(history, fields, resume_update=update)
     atomic_json(run / 'config.json', cfg)
     atomic_json(run / 'protocol.json', dict(protocol=SUITE, version=PROTOCOL_VERSION,
                 optimizer_update_definition='one successful optimizer.step after all microbatches and all targets',

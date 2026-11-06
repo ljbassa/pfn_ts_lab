@@ -216,7 +216,7 @@ def test_evaluation_writes_requested_shapes_and_preserves_training_config(
     from pfn_ts.synthetic import evaluator
     from pfn_ts.multidata import data
     from test_fresh_cli_eval import PredictFromContext, fake_table, saved_state
-    config = load_config(CONFIG, ['data.length_mode=both'])
+    config = load_config(CONFIG, ['data.length_mode=both', 'run.device=cpu'])
     original = deepcopy(config)
     model = PredictFromContext()
     checkpoint = tmp_path / 'best.pt'

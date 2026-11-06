@@ -1,14 +1,49 @@
 # Full160 synthetic-only experiment
 
-The canonical `src/pfn_ts/synthetic/` package implements this synthetic training entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. By default it initializes the temporal encoder, one time-query cross-attention block and shared projection from the architecture configuration and seed, and loads the original pretrained tabular PFN manifest. Explicit `--init-from` now supports selective weight transfer and a new training policy; `--resume` retains exact same-run optimizer/sampler/RNG continuation. Source normalization statistics are never imported into model inputs. Real-trained parents require an explicit non-strict configuration and retain their exposure provenance.
+The canonical `src/pfn_ts/synthetic/` package implements this synthetic training entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. By default it initializes the temporal encoder, channel interaction block, time-query cross-attention block and shared projection from the architecture configuration and seed, and loads the original pretrained tabular PFN manifest. Explicit `--init-from` supports selective weight transfer with matching module architecture and a new training policy; `--resume` retains exact same-run optimizer/sampler/RNG continuation. Source normalization statistics are never imported into model inputs. Real-trained parents require an explicit non-strict configuration and retain their exposure provenance.
 
 The default configuration is `configs/experiment/synthetic_full160.yaml`: frozen PFN, FP32, L=96, H=96, C_train=160, p=4, d_psi=9, episode batch 1, target chunk 1, 50,000 optimizer updates, validation/save every 500, accumulation 1 and disabled early stopping. That update budget is a user-selected budget, not a TimePFN paper budget. Large generation and training are explicit commands and are never launched by a test or by setup.
 
 길이 혼합 학습은 `--length-mode short|long|both` 또는 `--length-pairs 96-96 256-96 672-192`로 선택합니다. `short`는 96-96/96-192/96-336, `long`은 256-96/672-192, `both`는 다섯 조합을 사용합니다. 기존 길이 1024 corpus를 그대로 사용할 수 있습니다. C40 실험 설정, 기존 checkpoint에서 시작하는 방법, 길이별 검증 및 CPU 모의 학습은 [길이 혼합 학습 가이드](docs/LENGTH_MIXTURE_TRAINING.md)를 참고하세요.
 
+## C40 channel attention: 96→96 고정, 최대 20시간
+
+`configs/experiment/synthetic_full40_channel_96.yaml`은 기존 C40 train/validation corpus를 사용해
+새 channel-attention 모듈을 처음부터 학습합니다. 기존 모듈 checkpoint를 자동으로 가져오지 않습니다.
+관측/예측 길이는 모두 96이며, correlated/independent window를 처음부터 함께 샘플링합니다.
+Frozen LimiX, FP32, batch 1, gradient accumulation 4, LR `1e-4`, target chunk 4를 사용합니다.
+기존 C40 비교 조건인 고정 validation 256개와 250-update 검증 간격을 유지하고, `last.pt`는
+10 updates마다 저장합니다. 충분히 큰 update 상한을 두고 실행 시간으로 종료합니다.
+
+```bash
+# GPU 상태와 실행 계획만 확인합니다.
+python scripts/train_c40_channel.py --dry-run
+
+# 실제 C40 데이터와 선택된 GPU들로 1 update 및 소규모 검증을 실행합니다.
+python scripts/train_c40_channel.py --smoke
+
+# 별도 새 run에서 본학습을 시작합니다.
+python scripts/train_c40_channel.py --max-hours 20
+```
+
+Launcher는 물리 GPU **1, 2, 3, 7**만 후보로 확인합니다. 기본으로 1초 간격 3회 측정에서
+free memory가 계속 **32 GiB 이상**인 GPU만 선택하며, GPU utilization은 선택 조건에 넣지 않습니다.
+선택된 UUID를 `CUDA_VISIBLE_DEVICES`에 넣고, 하나의 학습 run에서 target task를 병렬 처리합니다.
+메모리 검사는 실행 직전 상태에 대한 것이며, 다른 프로세스의 이후 할당까지 예약하지는 않습니다.
+
+20시간 실행에서는 내부 학습 budget을 19시간 50분으로 설정해 마지막 검증 시간을 남깁니다.
+19시간 58분에도 실행 중이면 학습 부모에 SIGINT를 보내 저장·종료를 요청하고,
+20시간에는 남은 자식 프로세스 그룹을 종료합니다. 강제 종료 시에는 마지막으로 저장이 완료된
+checkpoint가 남습니다. `--smoke`는 1 update/누적 1/검증 2개, 최대 15분의 별도 run입니다.
+
+Run 경로는 서울 시각 timestamp로 생성하며 `--run`으로 직접 지정할 수도 있습니다.
+학습 로그는 실행 중인 터미널/tmux 화면에 바로 출력되며 `<run>.log`에도 함께 저장합니다.
+GPU 선택·실행 기록은 `<run>.launch.json`에 저장합니다.
+기존 run이나 로그를 덮어쓰지 않습니다.
+
 ## Model and objective
 
-Each observed channel passes through the same value/time encoder, temporal block, time-query cross-attention and projection. The channel count comes from `batch.inputs.z_context.shape[-1]`, not ETTh column configuration. The generated feature table remains `x(t)=[psi(t);x^(1)(t);...;x^(C)(t)]`: P_train=649 and P_eval=37. No channel subsampling, input-feature clipping, fixed 160-channel output layer, CNN/patching weight, artificial 160-channel ETTh padding or autoregressive rollout is used.
+Each observed channel first passes through the shared value/time encoder and temporal block. A channel interaction block then attends across channels at each observed timestamp, before time-query cross-attention and shared projection. The channel count comes from `batch.inputs.z_context.shape[-1]`, not ETTh column configuration. The generated feature table remains `x(t)=[psi(t);x^(1)(t);...;x^(C)(t)]`: P_train=649 and P_eval=37. No channel subsampling, input-feature clipping, fixed 160-channel output layer, CNN/patching weight, artificial 160-channel ETTh padding or autoregressive rollout is used.
 
 All prediction backends, including PFN, expose the same multi-output interface: `[B,L,P], [B,L,C], [B,H,P] -> [B,H,C]`. The PFN backend internally batches scalar regression tasks; each task still receives all P=649 features in the default C=160 configuration. The exact two-stage VJP computes the feature-generator graph once, backpropagates each PFN target chunk into detached differentiable X leaves, accumulates dL/dX and backpropagates it through the original feature graph once. A trainable PFN also accumulates its parameter gradients across these chunks; a frozen front skips its VJP. PFN activation graphs are released per chunk through the backend's iterator. Native vector modules such as MLP use ordinary backward. Loss in both cases is the sum of all context-std-scaled squared errors divided by B*H*C, with std floor `module.context_std_eps` (default 0.001). The final small chunk uses its actual element count. Optimizer stepping and clipping of all trainable parameters occur after all targets and all accumulation microbatches. Frozen parameters retain input derivatives.
 

@@ -14,7 +14,10 @@ def capture_rng():
 
 def restore_rng(state):
     torch.set_rng_state(state['torch'])
-    if state['cuda'] and torch.cuda.is_available(): torch.cuda.set_rng_state_all(state['cuda'])
+    if state['cuda'] and torch.cuda.is_available():
+        # Resume may expose fewer GPUs than the checkpoint did. Restore logical
+        # devices that still exist; extra current devices retain their seeded RNG.
+        torch.cuda.set_rng_state_all(state['cuda'][:torch.cuda.device_count()])
     random.setstate(state['python'])
     n=state['numpy'];np.random.set_state((n[0],np.array(n[1],dtype=np.uint32),n[2],n[3],n[4]))
 

@@ -35,6 +35,33 @@ class TimeQueryAttention(nn.Module):
         h=(weights @ v).permute(0,3,1,2,4).contiguous().view(B,T,C,D)
         return self.out(h)
 
+class ChannelInteractionBlock(nn.Module):
+    """Channel attention at each observed time: [B,C,L,D] -> [B,C,L,D]."""
+
+    def __init__(self, d_model, n_heads, dropout=0.0):
+        super().__init__()
+        self.block = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=n_heads,
+            dim_feedforward=4 * d_model,
+            dropout=dropout,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+
+    def forward(self, memory):
+        B, C, L, D = memory.shape
+
+        # Each observed timestamp becomes a separate C-token sequence.
+        x = memory.permute(0, 2, 1, 3).reshape(B * L, C, D)
+        x = self.block(x)
+
+        return (
+            x.reshape(B, L, C, D)
+            .permute(0, 2, 1, 3)
+            .contiguous()
+        )
 
 class TemporalFeatureGenerator(nn.Module):
     def __init__(self,cfg: dict):
@@ -53,6 +80,7 @@ class TemporalFeatureGenerator(nn.Module):
         # Shared across C; NOT shared with a PFN encoder/decoder.
         # No bias: a time-constant bias is removed by contextual feature normalization anyway.
         self.projection=nn.Linear(D,cfg['features_per_variable'],bias=False)
+        self.channel_interaction = ChannelInteractionBlock(D, A, cfg["dropout"])
 
     def forward(self,z_context,t_context,t_query) -> FeatureTable:
         B,L,C=z_context.shape
@@ -65,6 +93,7 @@ class TemporalFeatureGenerator(nn.Module):
         # observed times, not across C. All variables share encoder parameters.
         # No causal mask is needed: all L values are already observed context.
         memory=self.temporal(e.permute(0,2,1,3).reshape(B*C,L,D)).reshape(B,C,L,D)
+        memory = self.channel_interaction(memory)
         h=self.cross_attention(psi,memory)
         feature_blocks=self.projection(h) # [B,L+H,C,p]
         x=torch.cat([psi,feature_blocks.flatten(2)],dim=-1)

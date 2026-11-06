@@ -1,0 +1,30 @@
+# Fresh temporal -> channel -> time-query attention model on the existing C40 corpus.
+# Start a new run: checkpoints without channel attention cannot be resumed directly.
+# The launch script controls the 20-hour wall-time cap and available GPU placement.
+includes:
+  - synthetic_full40.yaml
+data:
+  lookback: 96
+  horizon: 96
+  channels: 40
+  length_mode: fixed
+  length_pairs: []
+  channel_mix: []
+  independent_first_updates: 0
+run:
+  variant: B2
+  device: cuda:0
+  target_devices: []
+  output_dir: runs/synthetic/full40_channel_L96_H96_20h_s0
+policy:
+  mode: frozen
+  feature_mode: trainable
+backbone:
+  task_chunk_size: 4
+training:
+  # High update ceiling lets the launcher wall-time budget determine when to stop.
+  max_updates: 1000000
+  target_chunk_size: 4
+  save_last_every: 10
+  # Inherit batch 1 / accumulation 4, LR 1e-4, and validation every 250 updates.
+# Inherit the same 256 fixed validation episodes for comparison with the C40 recipe.
