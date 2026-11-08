@@ -304,12 +304,19 @@ def test_execute_reaps_worker_holding_output_pipe_before_reader_join(tmp_path, m
         assert 'FINAL-PARENT-LINE' in log_path.read_text()
         assert json.loads(record_path.read_text())['status'] == 'completed'
         worker_pid = int(worker_pid_path.read_text())
-        # A killed orphan may briefly remain a zombie until the host reaps it.
+        # SIGKILL delivery is asynchronous; on one CPU the parent may observe
+        # a runnable child before the kernel schedules its exit. Yield briefly
+        # before checking that cleanup took effect. A zombie awaits host reaping.
         proc_stat = Path(f'/proc/{worker_pid}/stat')
-        try:
-            state = proc_stat.read_text().rsplit(')', 1)[1].split()[0]
-        except FileNotFoundError:
-            state = None
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                state = proc_stat.read_text().rsplit(')', 1)[1].split()[0]
+            except FileNotFoundError:
+                state = None
+            if state in (None, 'Z') or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
         assert state in (None, 'Z')
     finally:
         if worker_pid_path.exists():
