@@ -113,6 +113,8 @@ def main():
     torch.set_num_threads(2)
     torch.cuda.set_per_process_memory_fraction(0.10, device=0)
     base = _read('configs/experiment/synthetic_full160.yaml')
+    # These historical probes measure the original nine-dimensional frontend.
+    base['module']['time_feature_mode'] = 'relative'
     report = {
         'created_at_utc': datetime.now(timezone.utc).isoformat(),
         'scope': 'One disposable random-input FP32 AdamW update per case; no corpus/checkpoint mutation',

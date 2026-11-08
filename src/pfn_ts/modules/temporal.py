@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import math
 import torch
 from torch import Tensor, nn
-from .time import TimeFeatures
+from .time import RunningCalendarTimeFeatures, build_time_features
 
 
 @dataclass
@@ -67,7 +67,7 @@ class TemporalFeatureGenerator(nn.Module):
     def __init__(self,cfg: dict):
         super().__init__()
         D=cfg['d_model']; A=cfg['n_heads']
-        self.time=TimeFeatures(cfg['periods_hours'],cfg['time_scale_hours'])
+        self.time=build_time_features(cfg)
         self.value_embedding=nn.Linear(1,D)
         self.time_embedding=nn.Linear(self.time.out_dim,D)
         # One encoder block: pre-LN time self-attention + D -> 4D -> D FFN.
@@ -82,19 +82,31 @@ class TemporalFeatureGenerator(nn.Module):
         self.projection=nn.Linear(D,cfg['features_per_variable'],bias=False)
         self.channel_interaction = ChannelInteractionBlock(D, A, cfg["dropout"])
 
-    def forward(self,z_context,t_context,t_query) -> FeatureTable:
+    def forward(self,z_context,t_context,t_query, *,
+                time_features_context=None,time_features_query=None) -> FeatureTable:
         B,L,C=z_context.shape
         origin=t_context[:,-1:]
         times=torch.cat([t_context,t_query],dim=1)
-        psi=self.time(times,origin)
-        e=self.value_embedding(z_context.unsqueeze(-1))+self.time_embedding(psi[:,:L])[:,:,None,:]
+        if isinstance(self.time,RunningCalendarTimeFeatures):
+            psi_context=self.time(t_context,origin,precomputed=time_features_context)
+            psi_query=self.time(t_query,origin,precomputed=time_features_query)
+            psi=torch.cat([psi_context,psi_query],dim=1)
+        else:
+            # Preserve the historical single-call relative-feature arithmetic.
+            psi=self.time(times,origin)
+        # Raw running coordinates/year can dominate attention logits and make
+        # learned features constant. Stabilize only the learned projection/query
+        # inputs per timestamp; the PFN table below retains all 19 raw columns.
+        learned_psi=(torch.nn.functional.layer_norm(psi,(psi.shape[-1],))
+                     if isinstance(self.time,RunningCalendarTimeFeatures) else psi)
+        e=self.value_embedding(z_context.unsqueeze(-1))+self.time_embedding(learned_psi[:,:L])[:,:,None,:]
         D=e.shape[-1]
         # Each variable is a separate length-L sequence. Attention runs across
         # observed times, not across C. All variables share encoder parameters.
         # No causal mask is needed: all L values are already observed context.
         memory=self.temporal(e.permute(0,2,1,3).reshape(B*C,L,D)).reshape(B,C,L,D)
         memory = self.channel_interaction(memory)
-        h=self.cross_attention(psi,memory)
+        h=self.cross_attention(learned_psi,memory)
         feature_blocks=self.projection(h) # [B,L+H,C,p]
         x=torch.cat([psi,feature_blocks.flatten(2)],dim=-1)
         return FeatureTable(x[:,:L],x[:,L:])
@@ -103,8 +115,13 @@ class TemporalFeatureGenerator(nn.Module):
 class TimeOnlyFeatureGenerator(nn.Module):
     def __init__(self,cfg):
         super().__init__()
-        self.time=TimeFeatures(cfg['periods_hours'],cfg['time_scale_hours'])
+        self.time=build_time_features(cfg)
 
-    def forward(self,z_context,t_context,t_query):
+    def forward(self,z_context,t_context,t_query, *,
+                time_features_context=None,time_features_query=None):
         origin=t_context[:,-1:]
+        if isinstance(self.time,RunningCalendarTimeFeatures):
+            return FeatureTable(
+                self.time(t_context,origin,precomputed=time_features_context),
+                self.time(t_query,origin,precomputed=time_features_query))
         return FeatureTable(self.time(t_context,origin),self.time(t_query,origin))

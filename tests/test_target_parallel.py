@@ -390,7 +390,7 @@ def corpus_config(tmp_path):
     cfg['data'].update(train_corpus=str(corpus), lookback=4, horizon=3,
                        crop_stride=1, independent_first_updates=0)
     cfg['module'].update(d_model=4, n_heads=1, n_layers=1, dropout=0.2,
-                         features_per_variable=1, periods_hours=[6.])
+                         features_per_variable=1, periods_hours=[6.], time_feature_mode='relative')
     cfg['backbone'].update(name='debug_ridge', checkpoint_tasks=False, task_chunk_size=31)
     cfg['training'].update(max_updates=3, target_chunk_size=31, log_every=1,
                            save_last_every=1, allow_debug_backbone=True)

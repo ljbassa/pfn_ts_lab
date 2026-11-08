@@ -10,6 +10,7 @@ import pandas as pd
 import torch
 from torch import Tensor
 from torch.utils.data import Dataset
+from .calendar import running_calendar_features
 
 
 @dataclass(frozen=True)
@@ -17,9 +18,13 @@ class ForecastInputs:
     z_context: Tensor       # [B,L,C], raw units
     t_context: Tensor      # [B,L], elapsed hours
     t_query: Tensor        # [B,H], known timestamps only
+    time_features_context: Tensor | None = None  # [B,L,19], known timestamp metadata
+    time_features_query: Tensor | None = None    # [B,H,19], known timestamp metadata
 
     def to(self, device):
-        return ForecastInputs(*(x.to(device) for x in (self.z_context,self.t_context,self.t_query)))
+        return ForecastInputs(*(None if x is None else x.to(device) for x in (
+            self.z_context, self.t_context, self.t_query,
+            self.time_features_context, self.time_features_query)))
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,7 @@ class SeriesTable:
     train_std: Tensor
     file_sha256: str
     cfg: dict
+    time_features: Tensor | None = None
 
     @classmethod
     def read(cls, cfg: dict):
@@ -72,7 +78,8 @@ class SeriesTable:
         mean = tr.mean(0).float()
         std = tr.std(0, correction=0).clamp_min(1e-6).float()
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
-        return cls(values, hours, columns, [str(t) for t in ts], mean, std, sha, cfg)
+        time_features = running_calendar_features(ts, elapsed_hours=hours)
+        return cls(values, hours, columns, [str(t) for t in ts], mean, std, sha, cfg, time_features)
 
     def interval(self, split: str) -> tuple[int,int]:
         c = self.cfg
@@ -114,16 +121,28 @@ class EpisodeDataset(Dataset):
 
     def __getitem__(self, idx):
         o = self.origins[idx]
+        time_features = self.table.time_features
         # Copies avoid any upstream in-place operation modifying the data table.
         inp = ForecastInputs(self.table.values[o-self.L:o].clone(),
                              self.table.hours[o-self.L:o].clone(),
-                             self.table.hours[o:o+self.H].clone())
+                             self.table.hours[o:o+self.H].clone(),
+                             None if time_features is None else time_features[o-self.L:o].clone(),
+                             None if time_features is None else time_features[o:o+self.H].clone())
         return EpisodeBatch(inp, self.table.values[o:o+self.H].clone(), torch.tensor(o))
 
 
 def collate_episodes(items: list[EpisodeBatch]) -> EpisodeBatch:
+    def stack_optional(name):
+        values = [getattr(b.inputs, name) for b in items]
+        if all(value is None for value in values):
+            return None
+        if any(value is None for value in values):
+            raise ValueError(f'Cannot mix episodes with and without {name}')
+        return torch.stack(values)
+
     return EpisodeBatch(ForecastInputs(
         torch.stack([b.inputs.z_context for b in items]),
         torch.stack([b.inputs.t_context for b in items]),
-        torch.stack([b.inputs.t_query for b in items])),
+        torch.stack([b.inputs.t_query for b in items]),
+        stack_optional('time_features_context'), stack_optional('time_features_query')),
         torch.stack([b.target for b in items]), torch.stack([b.origins for b in items]))

@@ -20,6 +20,7 @@ from .lengths import LengthMixtureSampler, LengthFixedValidation, resolve_length
 from .optimization import full_target_backward, profile_full_update
 from .schedules import restore_scheduler
 from .validation import evaluate_validation, SelectionController, real_validation_identity
+from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
 from ..data.episodes import ForecastInputs, EpisodeBatch
 from ..engine.checkpoints import capture_rng, restore_rng, cpu_state
 from ..engine.repro import atomic_json, seed_all, state_digest, environment_info, gradient_summary
@@ -41,8 +42,10 @@ def _banks(cfg, run):
     # Post-training validation can load checkpoints predating length mixtures.
     cfg = normalize_config(cfg)
     allow_smoke = cfg.get('profile_name') == 'debug_smoke' and cfg.get('debug_smoke', False)
-    train_bank = CorpusBank(cfg['data']['train_corpus'], strict=True, allow_smoke=allow_smoke)
     d, v = cfg['data'], cfg['validation']
+    calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
+    train_bank = CorpusBank(d['train_corpus'], strict=True, allow_smoke=allow_smoke,
+                            calendar_start=calendar_start)
     if train_bank.manifest['purpose'] != 'train':
         raise ValueError('A validation corpus cannot serve as training data')
     if not allow_smoke and train_bank.manifest['usage_profile'] != 'full':
@@ -60,7 +63,8 @@ def _banks(cfg, run):
     fixed = None
     val_bank = None
     if v['mode'] in ('synthetic', 'both'):
-        val_bank = CorpusBank(d['validation_corpus'], strict=True, allow_smoke=allow_smoke)
+        val_bank = CorpusBank(d['validation_corpus'], strict=True, allow_smoke=allow_smoke,
+                              calendar_start=calendar_start)
         validate_disjoint(train_bank, val_bank)
         if val_bank.channels != d['channels'] or val_bank.schema['step_hours'] != d['time_step_hours']:
             raise ValueError('Synthetic validation schema/time mapping must match the training profile')
@@ -83,6 +87,9 @@ def _banks(cfg, run):
                     fixed_validation_sha256=fixed.digest if fixed else None,
                     training_schema=dict(channels=d['channels'], lookback=d['lookback'],
                                          horizon=d['horizon'], time_step_hours=d['time_step_hours']))
+    if cfg['module'].get('time_feature_mode', 'relative') == 'running_calendar':
+        identity['training_schema'].update(time_feature_mode='running_calendar',
+                                          time_feature_count=19, calendar_start=calendar_start)
     if d.get('channel_mix'):
         identity['training_schema'].update(source_channels=d['channels'], channel_mix=d['channel_mix'],
                                           channel_sampling='random subsets without replacement per episode',
@@ -103,7 +110,7 @@ def _banks(cfg, run):
 def _provenance(cfg, train_bank, val_bank):
     v = cfg['validation']
     real = list(v['real_datasets']) if v['mode'] in ('real', 'both') else []
-    return dict(strict_synthetic=cfg['strict_synthetic'],
+    provenance = dict(strict_synthetic=cfg['strict_synthetic'],
                 fresh_random_feature_initialization=True,
                 real_gradient_exposure=[],
                 real_selection_exposure=real if v['selection_source'] == 'real' else [],
@@ -119,6 +126,12 @@ def _provenance(cfg, train_bank, val_bank):
                 lr_adaptation_metric=None,
                 timepfn_prior_used=True, complete_timepfn_training_reproduction=False,
                 debug_only=cfg.get('debug_smoke', False))
+    if cfg['module'].get('time_feature_mode', 'relative') == 'running_calendar':
+        provenance['synthetic_calendar'] = dict(
+            calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START),
+            running_index_origin='full synthetic trajectory, preserved across crops',
+            elapsed_time_unit='hours')
+    return provenance
 
 
 def _resume_config(cfg, allow_lr_change=False, retune_task_chunks=False):
@@ -697,7 +710,14 @@ def _profile_pair(config, out, device=None, pair=None):
     model.train()
     z = torch.randn(B, L + H, C, device=dev)
     times = torch.arange(L+H, device=dev, dtype=torch.float64)[None].expand(B, -1)*cfg['data']['time_step_hours']
-    batch = EpisodeBatch(ForecastInputs(z[:, :L], times[:, :L], times[:, L:]), z[:, L:],
+    time_features = synthetic_time_features(
+        torch.arange(L+H, dtype=torch.float64)*cfg['data']['time_step_hours'],
+        calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START))
+    time_features = time_features.to(dev)[None].expand(B, -1, -1)
+    batch = EpisodeBatch(ForecastInputs(
+        z[:, :L], times[:, :L], times[:, L:],
+        time_features_context=time_features[:, :L],
+        time_features_query=time_features[:, L:]), z[:, L:],
                          torch.zeros(B, device=dev, dtype=torch.long))
     optimizer = torch.optim.AdamW(model.optimizer_groups(), weight_decay=cfg['training']['weight_decay'])
     try:
@@ -716,7 +736,10 @@ def _profile_pair(config, out, device=None, pair=None):
         model.eval()
         with torch.no_grad():
             for channels in sorted({min(C, channels) for channels in (7, 1, 16)}):
-                inputs = ForecastInputs(z[:, :L, :channels], times[:, :L], times[:, L:])
+                inputs = ForecastInputs(
+                    z[:, :L, :channels], times[:, :L], times[:, L:],
+                    time_features_context=time_features[:, :L],
+                    time_features_query=time_features[:, L:])
                 prediction = model(inputs)
                 if prediction.shape != (B, H, channels) or not torch.isfinite(prediction).all():
                     raise RuntimeError(f'Shape smoke failed at C={channels}')

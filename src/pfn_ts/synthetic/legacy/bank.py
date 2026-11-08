@@ -13,6 +13,7 @@ import json
 import numpy as np
 import torch
 from ...data.episodes import ForecastInputs, EpisodeBatch, collate_episodes
+from ...data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
 from ...engine.repro import atomic_json, sha256_file
 
 BANK_FORMAT = 'pfn-ts-lmc-bank-v1'
@@ -143,7 +144,7 @@ def generate_bank(out, *, train_count=2048,val_count=128,seed=3101,workers=1,cfg
 
 
 class SyntheticBank:
-    def __init__(self,root,verify=True):
+    def __init__(self,root,verify=True,calendar_start=DEFAULT_CALENDAR_START):
         self.root=Path(root);self.manifest=json.loads((self.root/'manifest.json').read_text())
         if self.manifest.get('format')!=BANK_FORMAT:raise ValueError('Unsupported synthetic bank format')
         self.digest=sha256_file(self.root/'manifest.json')
@@ -158,6 +159,10 @@ class SyntheticBank:
         if self.arrays['train'].shape[1:]!=self.arrays['val'].shape[1:]:raise ValueError('Bank shape mismatch')
         self.step_hours=float(self.manifest['prior']['step_hours'])
         if self.step_hours<=0:raise ValueError('Invalid timestep')
+        self.calendar_start=calendar_start
+        self.time_features=synthetic_time_features(
+            torch.arange(self.arrays['train'].shape[1],dtype=torch.float64)*self.step_hours,
+            calendar_start=calendar_start)
 
     @property
     def channels(self):return self.arrays['train'].shape[-1]
@@ -175,7 +180,9 @@ class SyntheticBank:
         if not np.isfinite(z).all():raise ValueError('Nonfinite bank values; do not impute using future values')
         if noise:z*=rng.normal(1.,noise,size=z.shape).astype(np.float32)
         times=torch.arange(start,start+L+H,dtype=torch.float64)*self.step_hours
-        return EpisodeBatch(ForecastInputs(torch.from_numpy(z[:L].copy()),times[:L],times[L:]),
+        time_features=self.time_features[start:start+L+H]
+        return EpisodeBatch(ForecastInputs(torch.from_numpy(z[:L].copy()),times[:L],times[L:],
+                                          time_features[:L].clone(),time_features[L:].clone()),
                             torch.from_numpy(z[L:].copy()),torch.tensor(i*(arr.shape[1]+1)+start))
 
     def batch(self,split,L,H,seed,batch_size=1,channels=None,noise=0.0):

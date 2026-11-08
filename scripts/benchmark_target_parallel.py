@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from pfn_ts.engine.checkpoints import capture_rng, cpu_state, restore_rng
+from pfn_ts.data.calendar import DEFAULT_CALENDAR_START
 from pfn_ts.engine.repro import (
     atomic_json, environment_info, python_source_digest, seed_all, sha256_file,
     state_digest,
@@ -314,7 +315,8 @@ def benchmark(args, report):
     startup = time.perf_counter()
     data, training = cfg["data"], cfg["training"]
     pairs = resolve_length_pairs(data)
-    bank = CorpusBank(data["train_corpus"], strict=True, allow_smoke=False)
+    bank = CorpusBank(data["train_corpus"], strict=True, allow_smoke=False,
+                      calendar_start=data.get("calendar_start", DEFAULT_CALENDAR_START))
     if bank.manifest["purpose"] != "train" or bank.manifest["usage_profile"] != "full":
         raise ValueError("Benchmark requires the actual full training corpus")
     if bank.channels != data["channels"] or bank.length < max(L + H for L, H in pairs):

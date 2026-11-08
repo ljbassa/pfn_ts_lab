@@ -85,7 +85,11 @@ def preflight(model,table,cfg,outpath=None):
             if not torch.allclose(a,c,atol=1e-6,rtol=1e-5):
                 raise RuntimeError('Repeat forward is not deterministic in evaluation')
             h=min(3,b.inputs.t_query.shape[1])
-            short=ForecastInputs(b.inputs.z_context,b.inputs.t_context,b.inputs.t_query[:,:h])
+            short=ForecastInputs(
+                b.inputs.z_context,b.inputs.t_context,b.inputs.t_query[:,:h],
+                time_features_context=b.inputs.time_features_context,
+                time_features_query=(b.inputs.time_features_query[..., :h, :]
+                    if b.inputs.time_features_query is not None else None))
             f1,_,_=model.make_features(b.inputs);f2,_,_=model.make_features(short)
             report['feature_query_prefix_max_error']=float((f1.x_query[:,:h]-f2.x_query).abs().max())
             shortpred=model(short)

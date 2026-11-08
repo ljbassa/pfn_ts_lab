@@ -12,6 +12,7 @@ import time
 import numpy as np
 import torch
 from ...data.episodes import collate_episodes
+from ...data.calendar import DEFAULT_CALENDAR_START
 from ...engine.checkpoints import cpu_state, capture_rng, restore_rng
 from ...engine.repro import atomic_json, environment_info, seed_all, sha256_file, state_digest
 from ...multidata import checkpoints
@@ -71,7 +72,8 @@ def train(o):
     cfg['data']['csv_path']=str(Path(o['data_root'])/Path(cfg['data']['csv_path']).name)
     L,H=int(cfg['data']['lookback']),int(cfg['data']['horizon'])
     if o['mode']!='real' and not o['bank']:raise ValueError('Synthetic/mixed training requires --bank')
-    bank=SyntheticBank(o['bank']) if o['bank'] else None
+    bank=(SyntheticBank(o['bank'], calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START))
+          if o['bank'] else None)
     channels=len(cfg['data']['columns'])
     if bank and (bank.channels<channels or bank.arrays['train'].shape[1]<L+H):
         raise ValueError('Synthetic bank is too small for current L,H,C')

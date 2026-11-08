@@ -54,7 +54,8 @@ def fresh_case(tmp_path, monkeypatch):
     cfg.update(profile_name='debug_smoke', debug_smoke=True)
     cfg['data'].update(train_corpus=str(roots['train']), validation_corpus=str(roots['validation']),
                        lookback=4, horizon=3, crop_stride=1, independent_first_updates=0)
-    cfg['module'].update(d_model=8, n_heads=2, n_layers=1, dropout=0.0)
+    cfg['module'].update(d_model=8, n_heads=2, n_layers=1, dropout=0.0,
+                         time_feature_mode='relative')
     cfg['run'].update(device='cpu', seed=42)
     cfg['backbone'].update(name='debug_ridge', checkpoint_tasks=False, task_chunk_size=32)
     cfg['training'].update(max_updates=3, val_every=2, save_last_every=2,

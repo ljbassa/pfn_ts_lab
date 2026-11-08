@@ -46,7 +46,7 @@ def length_case(tmp_path):
                        lookback=4, horizon=3, length_mode='custom', length_pairs=deepcopy(PAIRS),
                        crop_stride=1, independent_first_updates=0)
     cfg['module'].update(d_model=4, n_heads=1, n_layers=1, features_per_variable=1,
-                         periods_hours=[6., 24.], dropout=0.0)
+                         periods_hours=[6., 24.], dropout=0.0, time_feature_mode='relative')
     cfg['run'].update(device='cpu', seed=42)
     cfg['backbone'].update(name='debug_ridge', checkpoint_tasks=False, task_chunk_size=20)
     cfg['training'].update(max_updates=3, batch_size=2, grad_accum_steps=2,

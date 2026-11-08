@@ -19,6 +19,7 @@ from . import checkpoints
 from .config import normalize_config
 from .corpus import CorpusBank, FixedValidation
 from .evaluator import _check_initial
+from ..data.calendar import DEFAULT_CALENDAR_START
 from ..data.episodes import EpisodeBatch, ForecastInputs
 from ..engine.repro import atomic_json, sha256_file, state_digest
 
@@ -69,7 +70,9 @@ def _subset_batch(batch, channels):
     indices = torch.tensor(channels, device=batch.target.device, dtype=torch.long)
     return EpisodeBatch(
         ForecastInputs(batch.inputs.z_context.index_select(-1, indices),
-                       batch.inputs.t_context, batch.inputs.t_query),
+                       batch.inputs.t_context, batch.inputs.t_query,
+                       time_features_context=batch.inputs.time_features_context,
+                       time_features_query=batch.inputs.time_features_query),
         batch.target.index_select(-1, indices), batch.origins)
 
 
@@ -224,7 +227,8 @@ def evaluate_channels(checkpoints_paths, *, out, device='cuda:0', subset_channel
     if manifest_digest != initial.get('fixed_validation_sha256'):
         raise ValueError('Fixed validation manifest does not match the checkpoint')
     allow_smoke = cfg.get('profile_name') == 'debug_smoke' and cfg.get('debug_smoke', False)
-    bank = CorpusBank(cfg['data']['validation_corpus'], strict=True, allow_smoke=allow_smoke)
+    bank = CorpusBank(cfg['data']['validation_corpus'], strict=True, allow_smoke=allow_smoke,
+                      calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START))
     if bank.manifest['purpose'] != 'validation' or bank.digest != initial.get('validation_corpus_sha256'):
         raise ValueError('Validation corpus identity/purpose does not match the checkpoint')
     fixed = FixedValidation(bank, manifest_copy)

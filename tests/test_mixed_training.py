@@ -147,7 +147,7 @@ def test_example_mixed_mlp_and_pfn_transfer_configs_preserve_frontend_architectu
     ('data.channel_mix',[10,161],'distinct positive'),
     ('data.channel_mix','10,20','must be a list'),
     ('training.grad_accum_steps',4,'multiple of len'),
-    ('module.features_per_variable',2,'p=4 and d_psi=9'),
+    ('module.features_per_variable',2,'p=4'),
 ])
 def test_invalid_mixed_training_configs_fail_before_training(field,value,match):
     cfg=load_config(ROOT/'configs/experiment/synthetic_mixed_mlp.yaml')

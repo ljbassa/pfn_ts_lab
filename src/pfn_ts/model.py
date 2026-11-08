@@ -54,7 +54,9 @@ class TemporalPFN(nn.Module):
     def make_features(self,inputs):
         stats=context_stats(inputs.z_context,self.cfg['module']['context_std_eps'])
         z=stats.normalize(inputs.z_context)
-        feats=self.feature_generator(z,inputs.t_context,inputs.t_query)
+        feats=self.feature_generator(z,inputs.t_context,inputs.t_query,
+            time_features_context=getattr(inputs,'time_features_context',None),
+            time_features_query=getattr(inputs,'time_features_query',None))
         return feats,z,stats
 
     def predict_normalized(self,feats,z):

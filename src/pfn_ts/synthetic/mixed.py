@@ -39,7 +39,10 @@ def _select_channels(batch, indices):
     inputs = batch.inputs
     context = inputs.z_context.gather(2, index[:, None].expand(-1, inputs.z_context.shape[1], -1))
     target = batch.target.gather(2, index[:, None].expand(-1, batch.target.shape[1], -1))
-    return EpisodeBatch(ForecastInputs(context, inputs.t_context, inputs.t_query), target, batch.origins)
+    return EpisodeBatch(ForecastInputs(
+        context, inputs.t_context, inputs.t_query,
+        time_features_context=inputs.time_features_context,
+        time_features_query=inputs.time_features_query), target, batch.origins)
 
 
 class MixedChannelSampler:

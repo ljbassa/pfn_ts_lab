@@ -45,7 +45,8 @@ def test_first_val_forecast_never_reads_val_targets(cfg):
 
 def test_model_forward_accepts_no_future_values():
     assert list(inspect.signature(TemporalPFN.forward).parameters)==['self','inputs']
-    assert set(ForecastInputs.__annotations__)=={'z_context','t_context','t_query'}
+    assert set(ForecastInputs.__annotations__)=={
+        'z_context','t_context','t_query','time_features_context','time_features_query'}
 
 
 def test_no_context_cross_split_option(cfg):

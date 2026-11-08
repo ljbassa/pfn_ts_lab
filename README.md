@@ -2,6 +2,8 @@
 
 관측 시계열에서 **공통 temporal feature table**을 만들고, 같은 pretrained scalar PFN에 target column을 하나씩 주는 실험 프로젝트입니다. 이전 사용자 코드에 의존하지 않는 새 프로젝트입니다. **실제 backbone 구현과 weight는 공식 LimiX 저장소에서 별도로 가져옵니다.**
 
+이 브랜치의 새 실험은 **running index 2개 + calendar feature 17개, 총 19차원** 시간 표현을 기본으로 사용합니다. ETTh CSV의 실제 날짜를 사용하며, 기존 체크포인트는 기존 상대 시간 모드로 읽습니다. 열 순서·달력 주기·synthetic 기준점·설정과 호환성은 [시간 feature 가이드](docs/RUNNING_CALENDAR_TIME_FEATURES.md)를 참고하세요.
+
 ## 현재 구현 및 검증 상태
 
 - 새 temporal module, dataset/split, training/evaluation, B0/B1/B2, freeze 정책, checkpoint와 테스트를 구현했습니다.
@@ -75,7 +77,7 @@ GPU를 제한하려면 새 shell에서 `export CUDA_VISIBLE_DEVICES=4`처럼 설
 - 평가 시 같은 입력의 반복 예측이 일치함;
 - query 길이를 바꾼 prefix 차이를 숨기지 않고 기록함.
 
-`model.forward()`는 `ForecastInputs(z_context, t_context, t_query)`만 받습니다. 미래 정답 `target`은 별도 `EpisodeBatch` 필드로 trainer/evaluator에만 전달합니다.
+`model.forward()`는 관측값·알려진 시각·선택한 시간 모드의 메타데이터를 담은 `ForecastInputs`를 받습니다. 새 `running_calendar` 모드는 `time_features_context`/`time_features_query`를 사용하며, 미래 정답 `target`은 별도 `EpisodeBatch` 필드로 trainer/evaluator에만 전달합니다.
 
 ## 4. 소수 train episode에서 학습 신호 확인
 

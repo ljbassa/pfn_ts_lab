@@ -6,6 +6,8 @@ from typing import Any
 import json
 import yaml
 
+from .modules.time import validate_time_feature_config
+
 
 def merge(base: dict, update: dict) -> dict:
     out = deepcopy(base)
@@ -104,10 +106,7 @@ def validate(c: dict) -> None:
         raise ValueError('Hidden dimension / head count must be positive')
     if c['module']['d_model'] % c['module']['n_heads']:
         raise ValueError('d_model must be divisible by n_heads')
-    if not c['module']['periods_hours'] or any(p <= 0 for p in c['module']['periods_hours']):
-        raise ValueError('Time periods must be positive')
-    if c['module']['time_scale_hours'] <= 0:
-        raise ValueError('time_scale_hours must be positive')
+    validate_time_feature_config(c['module'])
 
 
 def canonical(c: dict) -> str:

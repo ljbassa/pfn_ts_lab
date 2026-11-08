@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from ..engine.repro import atomic_json, sha256_file, state_digest
+from ..modules.time import time_feature_dim, time_feature_names
 from . import checkpoints
 from .lengths import resolve_length_pairs
 
@@ -131,8 +132,11 @@ def evaluate(path, datasets=('ETTh1', 'ETTh2'), *, out, device=None,
                 train_length_mode=original_cfg['data'].get('length_mode', 'fixed'),
                 train_length_pairs=[list(pair) for pair in resolve_length_pairs(original_cfg['data'])],
                 train_channel_mix=original_cfg['data'].get('channel_mix', []),
-                eval_channels=7, input_feature_count=(1 + 2*len(original_cfg['module']['periods_hours']) +
+                eval_channels=7, input_feature_count=(time_feature_dim(original_cfg['module']) +
                                                       7*original_cfg['module']['features_per_variable']),
+                time_feature_mode=original_cfg['module'].get('time_feature_mode','relative'),
+                time_feature_dim=time_feature_dim(original_cfg['module']),
+                time_feature_names=list(time_feature_names(original_cfg['module'])),
                 checkpoint_sha256=sha256_file(checkpoint), checkpoint=str(checkpoint),
                 target_file_sha256=table.file_sha256,
                 backbone=current.backbone.identity(), debug_only=current.backbone.debug_only,
@@ -176,6 +180,10 @@ def evaluate(path, datasets=('ETTh1', 'ETTh2'), *, out, device=None,
         train_length_pairs=[list(pair) for pair in resolve_length_pairs(cfg['data'])],
         train_channels=cfg['data']['channels'], eval_channels=7, variants=list(variants),
         train_channel_mix=cfg['data'].get('channel_mix', []),
+        input_feature_count=time_feature_dim(cfg['module']) + 7*cfg['module']['features_per_variable'],
+        time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+        time_feature_dim=time_feature_dim(cfg['module']),
+        time_feature_names=list(time_feature_names(cfg['module'])),
         model_state_unchanged=True, training_provenance=provenance,
         selection_provenance=deepcopy(saved.get('selection', {})),
         real_validation_sha256=saved.get('real_validation_sha256'),

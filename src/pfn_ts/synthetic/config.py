@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+from datetime import datetime
 import json
 import math
 import yaml
 
 from ..config import merge
+from ..data.calendar import DEFAULT_CALENDAR_START
+from ..modules.time import time_feature_dim, validate_time_feature_config
 from .lengths import resolve_length_pairs
 
 PROTOCOL = 'pfn-ts-synthetic-fresh-full160-v1'
@@ -54,6 +57,7 @@ def _config_defaults(config):
     data.setdefault('channel_mix', [])
     data.setdefault('length_mode', 'fixed')
     data.setdefault('length_pairs', [])
+    data.setdefault('calendar_start', DEFAULT_CALENDAR_START)
     config.setdefault('policy', {}).setdefault('feature_mode', 'trainable')
     backbone = config.setdefault('backbone', {})
     for key, value in dict(mlp_hidden_dims=[64, 64], mlp_dropout=0.0,
@@ -97,6 +101,14 @@ def validate_config(config):
     if any(config.get(key) for key in ['parent', 'init_from', 'init-from']):
         raise ValueError('Pass checkpoint initialization through --init-from, not YAML parent/init_from')
     d, t, v = config['data'], config['training'], config['validation']
+    validate_time_feature_config(config['module'])
+    calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
+    if not isinstance(calendar_start, str):
+        raise ValueError('data.calendar_start must be an ISO calendar timestamp string')
+    try:
+        datetime.fromisoformat(calendar_start)
+    except ValueError as exc:
+        raise ValueError('data.calendar_start must be a valid ISO calendar timestamp') from exc
     for key in ['lookback', 'horizon', 'channels']:
         if type(d[key]) is not int or d[key] < 1:
             raise ValueError(f'data.{key} must be a positive integer')
@@ -162,15 +174,21 @@ def validate_config(config):
                 (not variable_lengths and (d['lookback'], d['horizon']) != (96, 96))):
             raise ValueError(f'{profile} profile requires C={channels} and L=96, H=96 '
                              'unless an explicit nonfixed data.length_mode is selected')
-        if config['module']['features_per_variable'] != 4 or len(config['module']['periods_hours']) != 4:
-            raise ValueError(f'Full profile requires p=4 and d_psi=9 (P_train={9 + 4 * channels})')
+        time_dim = time_feature_dim(config['module'])
+        if (config['module']['features_per_variable'] != 4 or
+                (config['module'].get('time_feature_mode','relative') == 'relative' and time_dim != 9)):
+            raise ValueError(f'Full profile requires p=4 and d_psi=9 for relative or '
+                             f'd_psi=19 for running_calendar (P_train={time_dim + 4 * channels})')
     elif profile == 'mixed_channels':
         if (not channel_mix or d['channels'] != 160 or
                 (not variable_lengths and (d['lookback'], d['horizon']) != (96, 96))):
             raise ValueError('mixed_channels requires a C160 source and explicit channel_mix; '
                              'L=96/H=96 unless an explicit nonfixed data.length_mode is selected')
-        if config['module']['features_per_variable'] != 4 or len(config['module']['periods_hours']) != 4:
-            raise ValueError('mixed_channels uses p=4 and d_psi=9 for frontend transfer')
+        if (config['module']['features_per_variable'] != 4 or
+                (config['module'].get('time_feature_mode','relative') == 'relative' and
+                 time_feature_dim(config['module']) != 9)):
+            raise ValueError('mixed_channels uses p=4 and d_psi=9 for relative or '
+                             'd_psi=19 for running_calendar frontend transfer')
     elif profile != 'debug_smoke' or not config.get('debug_smoke', False):
         raise ValueError('Any reduced fixture must be explicitly labeled debug_smoke')
     if not d.get('train_corpus'):
@@ -264,8 +282,6 @@ def validate_config(config):
         raise ValueError('Module dimensions and head count must be positive')
     if config['module']['d_model'] % config['module']['n_heads']:
         raise ValueError('d_model must be divisible by n_heads')
-    if any(p <= 0 for p in config['module']['periods_hours']) or config['module']['time_scale_hours'] <= 0:
-        raise ValueError('Time scales must be positive and horizon independent')
     if not math.isfinite(config['module']['context_std_eps']) or config['module']['context_std_eps'] <= 0:
         raise ValueError('module.context_std_eps must be finite and positive')
     if config['evaluation']['batch_size'] < 1 or config['evaluation']['stride'] < 1:
