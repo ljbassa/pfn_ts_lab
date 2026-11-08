@@ -1,0 +1,19 @@
+# Fresh 19-time-feature C40 run, supervised by train_c40_channel.py --max-hours 100.
+# Start at update zero; do not resume or import a legacy 9D frontend.
+includes:
+  - synthetic_full40_channel_96.yaml
+module:
+  time_feature_mode: running_calendar
+data:
+  calendar_start: '2000-01-01 00:00:00'
+run:
+  output_dir: runs/synthetic/c40_calendar19_96x96_100h_lr1e5_s0
+training:
+  # Conservative starting choice, not a tuned optimum for the new frontend.
+  lr: 0.00001
+  scheduler:
+    name: none
+  # The launcher's elapsed-time limit determines termination.
+  max_updates: 1000000
+  early_stopping:
+    enabled: false

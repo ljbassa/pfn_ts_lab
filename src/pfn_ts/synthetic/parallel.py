@@ -145,8 +145,12 @@ class TargetParallelExecutor:
         try:
             for device in self.devices[1:]:
                 parent, child = context.Pipe()
+                backbone_config=deepcopy(model.cfg['backbone'])
+                fixed_input_features=getattr(model.backbone,'fixed_input_features',0)
+                if fixed_input_features:
+                    backbone_config['fixed_input_features']=fixed_input_features
                 process = context.Process(target=_worker, args=(
-                    child, deepcopy(model.cfg['backbone']), state, str(device), settings), daemon=True)
+                    child, backbone_config, state, str(device), settings), daemon=True)
                 self._connections.append(parent)
                 self._processes.append(process)
                 try:

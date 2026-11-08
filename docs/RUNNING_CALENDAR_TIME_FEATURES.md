@@ -114,6 +114,22 @@ ForecastInputs(
 
 B0는 learned feature 없이 선택한 시간 feature만 사용하므로 새 모드에서 `P=19`입니다.
 
+### Native PFN의 고정 달력 열 gradient
+
+Hourly 데이터의 초·분·연도처럼 일정한 열은 native LimiX의
+`sqrt(variance) + epsilon` 전처리에서 forward는 유한해도 variance=0의 미분이
+정의되지 않을 수 있습니다. 메모리 제한 학습은 공통 X 전체를 임시 gradient leaf로
+만들기 때문에, 학습하지 않는 달력 열에도 이 미분을 요청하게 됩니다.
+
+새 `running_calendar`의 B1/B2 LimiX adapter는 native core에 들어가기 직전에
+**앞의 고정 달력 19개 열만 detach**합니다. 19개 값과 순서, native forward와
+pretrained weight는 그대로 유지하며, 학습하는 feature suffix와 frontend parameter에는
+기존 gradient 경로를 유지합니다. 고정 달력 열의 공통-X gradient는 0이며,
+학습하는 열의 NaN/Inf 검사는 계속 엄격히 수행합니다.
+이 설정은 `fixed_input_features=19`로 backbone identity에 기록하고 target-parallel
+worker에도 전달합니다. 저장된 사용자 설정을 바꾸지 않으며, 기존 `relative` adapter의
+기본값 0 경로와 identity는 유지합니다. B0는 학습하는 frontend가 없어 이 guard를 사용하지 않습니다.
+
 ## 설정과 기존 체크포인트
 
 [`configs/module/basic.yaml`](../configs/module/basic.yaml)은 새 실험의 시간 모드를
@@ -165,3 +181,58 @@ export PYTHONPATH="$PWD/src"
 [`modules/temporal.py`](../src/pfn_ts/modules/temporal.py),
 [`model.py`](../src/pfn_ts/model.py),
 [`synthetic/runner.py`](../src/pfn_ts/synthetic/runner.py).
+
+
+## 100시간 C40 새 학습
+
+[`synthetic_full40_running_calendar_100h_lr1e5.yaml`](../configs/experiment/synthetic_full40_running_calendar_100h_lr1e5.yaml)은
+기존 C40/96→96/channel-attention 설정을 계승하며, 19차원 frontend를 update 0부터 새로 학습합니다.
+Frozen LimiX, 모든 40개 target, FP32, batch 1, accumulation 4, task chunk 4,
+256개 고정 synthetic validation episode와 기존 checkpoint 선택 규칙을 유지합니다.
+기존 9차원 frontend checkpoint의 resume 또는 가중치 초기화는 사용하지 않습니다.
+
+시작 learning rate는 **고정 `1e-5`**입니다. 기존 C40 초기 `1e-4`보다 10배 낮고,
+기존 재개 구간의 `3e-5`보다 3배 낮은 보수적인 시작값이며, 새 frontend에서 튜닝해 검증한
+최적값이나 안정성 보장은 아닙니다. `scheduler.name: none`으로 두고 gradient clipping 1.0을
+유지합니다. `--start-cosine-decay`는 같은 run의 재개용 옵션이므로 새 실험에는 쓰지 않습니다.
+
+Conda의 `pfn-ts` 환경에서 저장소 루트를 작업 디렉터리로 사용합니다.
+설정의 corpus와 LimiX manifest 경로는 기존 profile의 `assets/...` 상대 경로를 그대로 계승하므로,
+해당 작업 디렉터리에서 준비된 원본 자산을 읽을 수 있어야 합니다.
+
+```bash
+cd /path/to/pfn_ts_lab-calendar-running
+conda activate pfn-ts
+export PYTHONPATH="$PWD/src"
+RUN="runs/synthetic/c40_calendar19_96x96_100h_lr1e5_$(TZ=Asia/Seoul date +%Y%m%d_%H%M%S)"
+PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+NUMEXPR_NUM_THREADS=1 CUDA_DEVICE_ORDER=PCI_BUS_ID \
+taskset -c 0-3 python -u scripts/train_c40_channel.py \
+  --config configs/experiment/synthetic_full40_running_calendar_100h_lr1e5.yaml \
+  --gpus 0 1 2 3 --require-all-gpus \
+  --min-free-gib 32 --samples 3 --sample-interval 1 \
+  --max-hours 100 --run "$RUN"
+```
+
+`--gpus 0 1 2 3`은 `nvidia-smi`의 물리 GPU 번호이며, `--require-all-gpus`는 네 GPU가
+모두 메모리·동일 하드웨어 검사를 통과해야 실행되도록 합니다. 한 개라도 부적합하면
+GPU 수를 줄여 실행하지 않고 출력 파일을 만들기 전에 실패합니다.
+선택된 GPU는 여유 메모리 순으로 정렬되고 UUID로 고정되므로 물리 번호와 내부
+`cuda:0..3`의 순서는 다를 수 있습니다. 매핑은 `.launch.json`에 기록합니다.
+각 GPU에서 3회 측정한 최소 여유 메모리가 32 GiB 이상이어야 하며, 이 검사는 메모리 예약이 아닙니다.
+CPU affinity는 자식 worker에도 상속되어 전체 실행이 지정한 최대 4개 CPU core 안에서 동작합니다.
+
+설정과 GPU 매핑만 확인하려면 같은 명령에 `--dry-run`을 추가합니다.
+`--smoke`는 별도의 새 `--run` 경로에서 한 번의 update와 2개 검증 episode로 제한하고,
+최대 15분 안에 종료하도록 감독합니다. 새 실험의 기본 update 상한은 1,000,000이며,
+100시간 실행에서는 elapsed-time budget이 종료를 결정합니다.
+
+Launcher가 학습 자식 프로세스를 시작한 시점부터 초기화와 검증을 포함해 시간을 잽니다.
+100시간 설정은 **99시간 30분에 새 update 시작을 멈추고**, 진행 중 update와 최종 검증·저장을
+완료할 여유를 30분 남깁니다. 99시간 58분에는 학습 parent에 SIGINT를 보내고,
+100시간에는 남은 학습 프로세스 그룹 전체를 강제로 종료합니다.
+20시간 이하의 기존 실행 예산과 기본값 20시간은 유지합니다.
+
+학습 stdout/stderr는 화면과 `RUN.log`에 함께 저장되며, `RUN.launch.json`에는 PID,
+GPU 매핑, deadline과 최종 종료 상태를 기록합니다. 긴 실행은 `tmux` 또는 `nohup` 등으로
+launcher 프로세스를 유지해야 합니다. 이 launcher는 실패한 run을 자동 재개하지 않습니다.

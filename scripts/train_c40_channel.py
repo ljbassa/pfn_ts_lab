@@ -122,8 +122,11 @@ def check_new_run(run):
 
 def runtime_budget(max_hours, smoke=False):
     hard = min(max_hours, 0.25) * 3600 if smoke else max_hours * 3600
+    # Long runs leave more room for the fixed 256-episode final validation.
+    # Preserve the historical short-run and 15-minute smoke budgets.
+    training_reserve = 1800.0 if max_hours > 20 else 600.0
     return dict(hard_seconds=hard,
-                training_seconds=hard - min(600.0, hard * 0.10),
+                training_seconds=hard - min(training_reserve, hard * 0.10),
                 interrupt_seconds=hard - min(120.0, hard * 0.05))
 
 
@@ -279,11 +282,13 @@ def parser():
     result.add_argument('--config', default='configs/experiment/synthetic_full40_channel_96.yaml')
     result.add_argument('--gpus', nargs='+', type=int, default=[1, 2, 3, 7],
                         help='Physical nvidia-smi GPU indices; only these may be selected')
+    result.add_argument('--require-all-gpus', action='store_true',
+                        help='Require every requested physical GPU to pass selection; never reduce the GPU set')
     result.add_argument('--min-free-gib', type=float, default=32.0)
     result.add_argument('--samples', type=int, default=3)
     result.add_argument('--sample-interval', type=float, default=1.0)
     result.add_argument('--max-hours', type=float, default=20.0,
-                        help='Hard elapsed-time limit, including training startup (maximum 20)')
+                        help='Hard elapsed-time limit, including training startup (maximum 100; default 20)')
     result.add_argument('--run', help='New run directory; default includes a Seoul timestamp')
     result.add_argument('--dry-run', action='store_true', help='Inspect GPUs and print plan without starting training')
     result.add_argument('--smoke', action='store_true', help='One update and two validation episodes; at most 15 minutes')
@@ -300,8 +305,8 @@ def main(argv=None):
             arguments.error(f'--{name.replace("_", "-")} must be finite')
     if args.min_free_gib <= 0:
         arguments.error('Require --min-free-gib > 0')
-    if args.samples < 1 or args.sample_interval < 0 or not 0 < args.max_hours <= 20:
-        arguments.error('Require samples >= 1, interval >= 0, and 0 < max-hours <= 20')
+    if args.samples < 1 or args.sample_interval < 0 or not 0 < args.max_hours <= 100:
+        arguments.error('Require samples >= 1, interval >= 0, and 0 < max-hours <= 100')
     suffix = 'smoke' if args.smoke else f'{args.max_hours:g}h'
     default_run = ROOT / 'runs/synthetic' / f'c40_channel_96x96_{suffix}_{now():%Y%m%d_%H%M%S}'
     run = Path(args.run) if args.run else default_run
@@ -317,12 +322,19 @@ def main(argv=None):
         metrics = (f"free >= {item['min_free_gib']:.2f} GiB"
                    if 'min_free_gib' in item else '')
         print(f"GPU {item['physical_index']}: {result}; {item['reason']}; {metrics}", flush=True)
+    if args.require_all_gpus:
+        requested = set(args.gpus)
+        actual = {gpu['physical_index'] for gpu in selected}
+        if actual != requested:
+            missing = sorted(requested - actual)
+            raise RuntimeError(f'All requested GPUs are required; unavailable physical GPUs: {missing}')
     if not selected:
         raise RuntimeError('No requested GPU meets the memory and hardware checks')
     budget = runtime_budget(args.max_hours, args.smoke)
     command = build_command(config, run, selected, budget, args.smoke)
     plan = dict(status='planned', prepared_at=now().isoformat(), run=str(run), cwd=str(ROOT),
-                smoke=args.smoke, requested_gpus=args.gpus, gpu_snapshots=snapshots,
+                smoke=args.smoke, requested_gpus=args.gpus, require_all_gpus=args.require_all_gpus,
+                gpu_snapshots=snapshots,
                 gpu_decisions=decisions, selected_gpus=selected,
                 selection_thresholds=dict(min_free_gib=args.min_free_gib),
                 budget=budget, command=command,

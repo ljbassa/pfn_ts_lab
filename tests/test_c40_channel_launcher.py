@@ -141,13 +141,99 @@ def test_dry_run_maps_physical_uuids_and_writes_nothing(tmp_path, monkeypatch, c
     assert not any(path.exists() for path in launcher.output_paths(run))
 
 
-@pytest.mark.parametrize('args', [['--max-hours', '21'], ['--max-hours', 'nan'],
+@pytest.mark.parametrize('args', [['--max-hours', '101'], ['--max-hours', 'nan'],
                                   ['--gpus', '1', '1'], ['--samples', '0']])
 def test_invalid_arguments_fail_before_gpu_inspection(args, monkeypatch):
     monkeypatch.setattr(launcher, 'sample_gpus', lambda *_: pytest.fail('unexpected GPU inspection'))
     with pytest.raises(SystemExit) as failure:
         launcher.main(args)
     assert failure.value.code == 2
+
+
+def test_long_run_budget_reserves_final_validation_and_preserves_default():
+    assert launcher.parser().parse_args([]).max_hours == 20.0
+    assert launcher.runtime_budget(20) == dict(
+        hard_seconds=72000, training_seconds=71400, interrupt_seconds=71880)
+    assert launcher.runtime_budget(100) == dict(
+        hard_seconds=360000, training_seconds=358200, interrupt_seconds=359880)
+    assert launcher.runtime_budget(100, smoke=True) == dict(
+        hard_seconds=900, training_seconds=810, interrupt_seconds=855)
+
+
+@pytest.mark.parametrize('obstacle', ['missing', 'low_memory', 'hardware', 'none_eligible'])
+def test_require_all_gpus_fails_before_execution_or_output(tmp_path, monkeypatch, obstacle):
+    config = tmp_path / 'config.yaml'
+    config.write_text('{}\n')
+    run = tmp_path / 'new_run'
+    observed = [gpu(0), gpu(1), gpu(2), gpu(3)]
+    if obstacle == 'missing':
+        observed.pop()
+    elif obstacle == 'low_memory':
+        observed[-1] = gpu(3, free=20)
+    elif obstacle == 'hardware':
+        observed[-1] = gpu(3, name='NVIDIA H200')
+    else:
+        observed = [gpu(index, free=20) for index in range(4)]
+    monkeypatch.setattr(launcher, 'sample_gpus', lambda *_: [snapshot(*observed)])
+    monkeypatch.setattr(launcher, 'execute', lambda *_: pytest.fail('Incomplete GPU set launched training'))
+    with pytest.raises(RuntimeError, match='All requested GPUs are required'):
+        launcher.main(['--config', str(config), '--run', str(run), '--max-hours', '100',
+                       '--gpus', '0', '1', '2', '3', '--require-all-gpus'])
+    assert not run.exists()
+    assert not any(path.exists() for path in launcher.output_paths(run))
+
+
+def test_calendar_100h_config_is_fresh_conservative_and_keeps_full_c40_profile():
+    from pfn_ts.modules.time import time_feature_dim
+    from pfn_ts.synthetic.config import load_config
+
+    config = load_config(launcher.ROOT / 'configs/experiment/synthetic_full40_running_calendar_100h_lr1e5.yaml')
+    assert config['module']['time_feature_mode'] == 'running_calendar'
+    assert time_feature_dim(config['module']) == 19
+    assert config['data']['calendar_start'] == '2000-01-01 00:00:00'
+    assert (config['data']['channels'], config['data']['lookback'], config['data']['horizon']) == (40, 96, 96)
+    assert config['data']['channel_mix'] == []
+    assert config['module']['features_per_variable'] == 4
+    assert config['policy']['mode'] == 'frozen'
+    assert config['training']['lr'] == 1e-5
+    assert config['training']['scheduler']['name'] == 'none'
+    assert config['training']['max_updates'] == 1000000
+    assert config['training']['early_stopping']['enabled'] is False
+    assert (config['training']['batch_size'], config['training']['grad_accum_steps'],
+            config['training']['target_chunk_size'], config['backbone']['task_chunk_size']) == (1, 4, 4, 4)
+    assert config['validation']['num_episodes'] == 256
+    assert config['strict_synthetic'] is True
+    for path in [config['data']['train_corpus'], config['data']['validation_corpus'],
+                 config['backbone']['manifest']]:
+        assert not Path(path).is_absolute()
+
+
+def test_exact_four_gpu_100h_dry_run_preserves_uuid_mapping_and_writes_nothing(
+        tmp_path, monkeypatch, capsys):
+    config = launcher.ROOT / 'configs/experiment/synthetic_full40_running_calendar_100h_lr1e5.yaml'
+    run = tmp_path / 'calendar_100h'
+    monkeypatch.setattr(launcher, 'sample_gpus', lambda *_: [snapshot(
+        gpu(0, free=36), gpu(1, free=44), gpu(2, free=40), gpu(3, free=42),
+        gpu(7, free=48))])
+    monkeypatch.setattr(launcher, 'execute', lambda *_: pytest.fail('Dry run launched training'))
+    assert launcher.main(['--config', str(config), '--run', str(run), '--max-hours', '100',
+                          '--gpus', '0', '1', '2', '3', '--require-all-gpus', '--dry-run']) == 0
+    output = capsys.readouterr().out
+    plan = json.loads(output[output.index('{\n'):])
+    assert plan['requested_gpus'] == [0, 1, 2, 3]
+    assert plan['require_all_gpus'] is True
+    assert [gpu['physical_index'] for gpu in plan['selected_gpus']] == [1, 3, 2, 0]
+    assert [gpu['logical_device'] for gpu in plan['selected_gpus']] == [
+        'cuda:0', 'cuda:1', 'cuda:2', 'cuda:3']
+    assert plan['environment_overrides']['CUDA_VISIBLE_DEVICES'] == 'GPU-1,GPU-3,GPU-2,GPU-0'
+    assert plan['budget'] == dict(
+        hard_seconds=360000, training_seconds=358200, interrupt_seconds=359880)
+    command = plan['command']
+    assert float(command[command.index('--max-runtime-hours') + 1]) == 99.5
+    assert command[command.index('--target-devices') + 1:command.index('--length-mode')] == [
+        'cuda:0', 'cuda:1', 'cuda:2', 'cuda:3']
+    assert not run.exists()
+    assert not any(path.exists() for path in launcher.output_paths(run))
 
 
 class Clock:

@@ -85,6 +85,9 @@ def load_native(source_root,checkpoint_path):
 class LimiXBackbone(ScalarBackbone):
     def __init__(self,cfg,*,source_override=None,checkpoint_override=None):
         super().__init__()
+        self.fixed_input_features=cfg.get('fixed_input_features',0)
+        if type(self.fixed_input_features) is not int or self.fixed_input_features<0:
+            raise ValueError('fixed_input_features must be a nonnegative integer')
         self.feature_seed=int(cfg.get('feature_seed',12345))
         if source_override:
             self.manifest={'source_root':str(Path(source_override).resolve()),
@@ -144,6 +147,16 @@ class LimiXBackbone(ScalarBackbone):
         check_contract(xc,yc,xq)
         self._set_safe_forward_mode()
         B,L,P=xc.shape;H=xq.shape[1]
+        if self.fixed_input_features:
+            if self.fixed_input_features>=P:
+                raise ValueError('fixed_input_features must be smaller than the input feature count')
+            # Native sqrt(variance) has a singular derivative for constant
+            # metadata columns. They are known, nonlearned inputs: stop only
+            # their artificial common-X leaf gradient, preserving every value
+            # and all gradients into the learned feature suffix.
+            count=self.fixed_input_features
+            xc=torch.cat([xc[...,:count].detach(),xc[...,count:]],dim=-1)
+            xq=torch.cat([xq[...,:count].detach(),xq[...,count:]],dim=-1)
         x=torch.cat([xc,xq],1).contiguous()
         # Never accept query labels. The only query Y is an explicit unknown placeholder.
         y=torch.cat([yc,yc.new_full((B,H),float('nan'))],1).contiguous()
@@ -180,9 +193,12 @@ class LimiXBackbone(ScalarBackbone):
         return super().adaptation_modules(mode,last_n)
 
     def identity(self):
-        return {'adapter':'LimiXBackbone','debug_only':False,
+        identity={'adapter':'LimiXBackbone','debug_only':False,
                 'code_revision':self.manifest['code_revision'],
                 'checkpoint_sha256':self.manifest['checkpoint_sha256'],
                 'source_sha256':self.manifest.get('source_sha256'),
                 'execution':'FP32 single regression core; Torch SDPA; dropout off; no ensembles/retrieval',
                 'feature_seed':self.feature_seed}
+        if self.fixed_input_features:
+            identity['fixed_input_features']=self.fixed_input_features
+        return identity
