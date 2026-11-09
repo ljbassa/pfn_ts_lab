@@ -4,13 +4,58 @@ Context = [o-L,o), target = [o,o+H). Targets never cross their split.
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 import hashlib
+import warnings
 import numpy as np
 import pandas as pd
 import torch
 from torch import Tensor
 from torch.utils.data import Dataset
 from .calendar import running_calendar_features
+from .continuous_calendar import calendar_phases, assemble14, _timestamps
+
+
+def _calendar_timestamps(values, timezone=None):
+    # Pandas 2.x returns object dtype for DST strings with differing offsets.
+    # A named zone is necessary to retain their intended local calendar clock.
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='.*mixed time zones.*', category=FutureWarning)
+        try:
+            times = pd.to_datetime(values, errors='raise')
+        except pd.errors.OutOfBoundsDatetime:
+            # The ordinary vector parser defaults to nanoseconds (1677..2262).
+            # Preserve real dates outside that range using the calendar helper's
+            # validated microsecond representation, rather than inventing dates.
+            # IANA rules must also remain meaningful beyond pytz's last
+            # compiled transition; ZoneInfo applies its recurring future rules.
+            if timezone is not None:
+                timezone = ZoneInfo(timezone)
+            parsed = [pd.Timestamp(value) for value in values]
+            aware = [value.tzinfo is not None for value in parsed]
+            if any(aware) and not all(aware):
+                raise ValueError('Do not mix timezone-aware and naive timestamps')
+            if timezone is not None and all(aware):
+                parsed = [value.tz_convert(timezone) for value in parsed]
+            try:
+                dates = _timestamps(parsed)
+            except ValueError as exc:
+                if timezone is None and 'consistent timezone' in str(exc):
+                    raise ValueError('Mixed timestamp offsets require data.calendar_timezone') from exc
+                raise
+            times = pd.Series(dates, index=values.index, name=values.name)
+    if not pd.api.types.is_datetime64_any_dtype(times.dtype):
+        if timezone is None:
+            raise ValueError('Mixed timestamp offsets require data.calendar_timezone')
+        parsed = [pd.Timestamp(value) for value in values]
+        if any(value.tzinfo is None for value in parsed):
+            raise ValueError('Do not mix timezone-aware and naive timestamps')
+        return pd.to_datetime(values, errors='raise', utc=True).dt.tz_convert(timezone)
+    if timezone is not None:
+        if times.dt.tz is None:
+            return times.dt.tz_localize(timezone, ambiguous='raise', nonexistent='raise')
+        return times.dt.tz_convert(timezone)
+    return times
 
 
 @dataclass(frozen=True)
@@ -18,8 +63,8 @@ class ForecastInputs:
     z_context: Tensor       # [B,L,C], raw units
     t_context: Tensor      # [B,L], elapsed hours
     t_query: Tensor        # [B,H], known timestamps only
-    time_features_context: Tensor | None = None  # [B,L,19], known timestamp metadata
-    time_features_query: Tensor | None = None    # [B,H,19], known timestamp metadata
+    time_features_context: Tensor | None = None  # [B,L,D_time], known timestamp metadata
+    time_features_query: Tensor | None = None    # [B,H,D_time], known timestamp metadata
 
     def to(self, device):
         return ForecastInputs(*(None if x is None else x.to(device) for x in (
@@ -48,9 +93,12 @@ class SeriesTable:
     file_sha256: str
     cfg: dict
     time_features: Tensor | None = None
+    time_feature_mode: str = 'continuous_calendar14'
 
     @classmethod
-    def read(cls, cfg: dict):
+    def read(cls, cfg: dict, *, time_feature_mode='continuous_calendar14'):
+        if time_feature_mode not in ('relative', 'running_calendar', 'continuous_calendar14'):
+            raise ValueError('Unknown time feature mode')
         path = Path(cfg['csv_path'])
         if not path.is_file():
             raise FileNotFoundError(f"Missing {path}. Run python scripts/download_data.py first.")
@@ -59,7 +107,7 @@ class SeriesTable:
         missing = set(['date', *columns]) - set(frame.columns)
         if missing:
             raise ValueError(f"Missing ETTh1 columns: {sorted(missing)}")
-        times = pd.to_datetime(frame['date'], errors='raise')
+        times = _calendar_timestamps(frame['date'], cfg.get('calendar_timezone'))
         if times.duplicated().any() or not times.is_monotonic_increasing:
             raise ValueError('Timestamps must be unique and strictly increasing')
         if len(frame) < cfg['test_end']:
@@ -78,8 +126,10 @@ class SeriesTable:
         mean = tr.mean(0).float()
         std = tr.std(0, correction=0).clamp_min(1e-6).float()
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
-        time_features = running_calendar_features(ts, elapsed_hours=hours)
-        return cls(values, hours, columns, [str(t) for t in ts], mean, std, sha, cfg, time_features)
+        time_features = (calendar_phases(ts) if time_feature_mode == 'continuous_calendar14'
+                         else running_calendar_features(ts, elapsed_hours=hours))
+        return cls(values, hours, columns, [str(t) for t in ts], mean, std, sha, cfg,
+                   time_features, time_feature_mode)
 
     def interval(self, split: str) -> tuple[int,int]:
         c = self.cfg
@@ -122,12 +172,19 @@ class EpisodeDataset(Dataset):
     def __getitem__(self, idx):
         o = self.origins[idx]
         time_features = self.table.time_features
+        if time_features is not None:
+            time_features = time_features[o-self.L:o+self.H]
+            if self.table.time_feature_mode == 'continuous_calendar14':
+                # Only calendar phases are global. Both running coordinates are
+                # normalized against this episode's observed and query timeline.
+                time_features = assemble14(time_features, self.table.hours[o-self.L:o],
+                                           self.table.hours[o:o+self.H])
         # Copies avoid any upstream in-place operation modifying the data table.
         inp = ForecastInputs(self.table.values[o-self.L:o].clone(),
                              self.table.hours[o-self.L:o].clone(),
                              self.table.hours[o:o+self.H].clone(),
-                             None if time_features is None else time_features[o-self.L:o].clone(),
-                             None if time_features is None else time_features[o:o+self.H].clone())
+                             None if time_features is None else time_features[:self.L].clone(),
+                             None if time_features is None else time_features[self.L:].clone())
         return EpisodeBatch(inp, self.table.values[o:o+self.H].clone(), torch.tensor(o))
 
 

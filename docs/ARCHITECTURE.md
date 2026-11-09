@@ -8,8 +8,8 @@ class ForecastInputs:
     z_context: Tensor  # [B,L,C], 관측값
     t_context: Tensor  # [B,L], 전체 시계열 시작부터 elapsed hours
     t_query: Tensor    # [B,H], 알려진 미래 시점의 elapsed hours
-    time_features_context: Tensor | None = None  # [B,L,19]
-    time_features_query: Tensor | None = None    # [B,H,19]
+    time_features_context: Tensor | None = None  # [B,L,14] in the new mode
+    time_features_query: Tensor | None = None    # [B,H,14] in the new mode
 
 prediction = model(inputs)   # [B,H,C]
 loss = ((prediction - future_target) / train_std).square().mean()
@@ -21,12 +21,17 @@ loss = ((prediction - future_target) / train_std).square().mean()
 
 1. `ContextNormalizer`: 관측값에서 mu/std를 구함. `z_norm=[B,L,C]`.
 2. `build_time_features(module_cfg)`가 `module.time_feature_mode`에 따라 시간 표현을 선택합니다.
-   새 YAML의 기본값 `running_calendar`는 원본 시계열의 `t_index`, elapsed hours,
-   8개 달력 성분의 interleaved sin/cos, 숫자 연도를 합쳐 `psi=[B,L+H,19]`를 만듭니다.
-   실제 CSV 날짜 또는 synthetic `data.calendar_start`로 만든 메타데이터를 사용하며 crop에서 순번을 초기화하지 않습니다.
+   새 YAML의 기본값 `continuous_calendar14`는 episode 행 순서와 실제 elapsed를 알려진
+   context+query 전체에서 각각 [-1,1]로 정규화하고, minute/hour/day/week/month/year의
+   실제 달력 경계에서 계산한 12개 연속 sin/cos를 붙여 `psi=[B,L+H,14]`를 만듭니다.
+   Raw 14개에 LayerNorm을 하지 않고 learnable projection으로 직접 보냅니다.
+   CSV의 실제 날짜 또는 명시적 synthetic pseudo-timestamp를 사용합니다.
+   H나 query 집합을 바꾸면 running 두 열은 다시 계산합니다. Calendar 12개는 항상 그대로 유지합니다.
+   기존 `running_calendar` checkpoint는 전체 시계열의 running 좌표와 숫자 연도를 포함한
+   이전 19차원 표현 및 learned-path LayerNorm을 그대로 사용합니다.
    `relative`는 마지막 관측 시점을 기준으로 `tau/96`과 `[6,24,168,720]`시간 주기의
    sin/cos를 붙인 기존 9차원입니다. 저장된 설정에 selector가 없는 기존 체크포인트도 `relative`입니다.
-   열 순서와 윤년·ISO 주차 계산은 [시간 feature 가이드](RUNNING_CALENDAR_TIME_FEATURES.md)에 정의합니다.
+   열 순서·timezone·경계·호환성은 [14차원 가이드](CONTINUOUS_CALENDAR14.md)에 정의합니다.
 3. `TemporalFeatureGenerator`: value/time embedding 후 B*C개 변수별 stream의 shared temporal Transformer.
    `R=[B,C,L,64]`. 각 변수가 관측한 L개 시점 사이에서 attention을 계산합니다.
 4. `ChannelInteractionBlock`: 관측 시점마다 C개 변수 사이에서 self-attention을 계산합니다.
@@ -35,21 +40,24 @@ loss = ((prediction - future_target) / train_std).square().mean()
    `h=[B,L+H,C,64]`. Learned readout slot이 없는 single timestamp query.
 6. Shared `Linear(64,4,bias=False)` → `[B,L+H,C,4]`.
 7. C와 p를 concat하고 psi를 붙임 → 공통 X `[B,L+H,P]`, `P=d_psi+4*C`.
-   새 19차원 모드에서 ETTh의 C7은 P=47, C40은 P=179, C160은 P=659입니다.
-   기존 9차원 모드에서는 각각 37/169/649입니다.
+   새 14차원 모드에서 ETTh의 C7은 P=42, C40은 P=174, C160은 P=654입니다.
+   기존 19차원 모드는 47/179/659, 9차원 모드는 37/169/649입니다.
 8. Backbone이 공통 `[B,L,P]`, 정규화한 관측값 `[B,L,C]`, query `[B,H,P]`를 받아 `[B,H,C]`를 반환합니다.
    PFN은 내부적으로 target j마다 같은 scalar adapter를 적용합니다. 공통 X는 동일하고 context y만 달라집니다.
 9. Context normalization을 역변환해 raw-unit `[B,H,C]` prediction 반환.
 
-`shared`는 동일 weight를 variable마다 적용한다는 뜻이지 서로 다른 variable representation을 평균낸다는 뜻이 아닙니다. Fixed-column Linear(C*p,d)는 사용하지 않습니다. C가 달라지면 PFN 입력 column 수가 달라집니다. 실제 backbone의 feature 제한과 비용은 별도입니다. B0는 learned feature 없이 선택한 psi만 사용하므로 새 모드의 P=19, 기존 기본 상대 시간 모드의 P=9입니다.
+`shared`는 동일 weight를 variable마다 적용한다는 뜻이지 서로 다른 variable representation을 평균낸다는 뜻이 아닙니다. Fixed-column Linear(C*p,d)는 사용하지 않습니다. C가 달라지면 PFN 입력 column 수가 달라집니다. 실제 backbone의 feature 제한과 비용은 별도입니다. B0는 learned feature 없이 선택한 psi만 사용하므로 새 모드의 P=14, 기존 모드는 P=19 또는 9입니다.
 
-`running_calendar`는 19차원 시간 메타데이터를 필수로 요구합니다. 초·분 등이 일정한 ETTh hourly 데이터에서도 열을 자동 제거하지 않습니다. 9차원에서 19차원으로 바꾸면 time embedding과 query projection의 입력 차원이 바뀌므로 새 frontend를 새 run에서 학습해야 합니다. 기존 checkpoint의 평가·resume는 저장된 시간 모드를 유지합니다.
+`continuous_calendar14`는 14차원 메타데이터를 요구하며 상수 calendar 열도 제거하지 않습니다.
+9/19→14 변경은 time embedding과 query projection의 입력 shape와 의미를 바꾸므로 새 frontend를
+새 run에서 학습해야 합니다. 기존 checkpoint의 평가·resume는 저장된 시간 모드를 유지합니다.
 
 ## 3. 모듈 간 책임
 
-- `data/calendar.py`: 알려진 날짜→running/calendar 19차원 표. 값/정답을 받지 않음.
-- `data/episodes.py`: bytes→값/timestamps/split→episode. 모델을 모름. 전체 시계열의 시간 메타데이터를 episode 길이에 맞춰 자름.
-- `synthetic/corpus.py`: synthetic trajectory의 elapsed hours와 인공 calendar 기준점→crop. 전체 trajectory 순번을 유지.
+- `data/continuous_calendar.py`: 실제 달력 경계→12개 phase, episode-local running 두 열→14차원 표. 값/정답을 받지 않음.
+- `data/calendar.py`: 기존 19차원 checkpoint 호환 생성기.
+- `data/episodes.py`: bytes→값/timestamps/split→episode. Calendar12를 cache하고 crop마다 running 값을 생성.
+- `synthetic/corpus.py`: 기존 target/crop/noise와 elapsed mapping을 유지하며 명시적 pseudo-timestamp를 사용.
 - `modules/*`: 관측 inputs→X. PFN 구현/다운로드/체크포인트를 모름.
 - `backbones/*`: 공통 multi-output Tensor 계약 및 PFN 내부 scalar target-task packing. ETT/splits를 모름.
 - `model.py`: context normalization, 시간 메타데이터 전달, feature 생성, 공통 backbone 호출, inverse normalization.

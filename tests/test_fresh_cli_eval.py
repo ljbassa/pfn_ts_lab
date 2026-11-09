@@ -33,8 +33,8 @@ def test_full_config_has_no_real_training_schema_or_caps():
     assert (config['data']['lookback'], config['data']['horizon'], config['data']['channels']) == (96, 96, 160)
     assert not {'csv_path', 'columns', 'train_end', 'val_end', 'test_end'} & config['data'].keys()
     assert config['data']['max_series'] is config['data']['max_channels'] is None
-    assert config['module']['time_feature_mode'] == 'running_calendar'
-    assert config['module']['features_per_variable'] * 160 + 19 == 659
+    assert config['module']['time_feature_mode'] == 'continuous_calendar14'
+    assert config['module']['features_per_variable'] * 160 + 14 == 654
     assert config['training']['max_updates'] == 50000
     assert not config['training']['early_stopping']['enabled']
     assert config['validation']['fixed_seed'] == 910001
@@ -49,8 +49,8 @@ def test_full_channel_configs_are_production_profiles_without_subsampling(config
     assert config['strict_synthetic']
     assert config['data']['channels'] == config['validation']['channels'] == channels
     assert config['data']['max_series'] is config['data']['max_channels'] is None
-    assert config['module']['time_feature_mode'] == 'running_calendar'
-    assert config['module']['features_per_variable'] * channels + 19 == 4 * channels + 19
+    assert config['module']['time_feature_mode'] == 'continuous_calendar14'
+    assert config['module']['features_per_variable'] * channels + 14 == 4 * channels + 14
     assert not {'csv_path', 'columns', 'train_end', 'val_end', 'test_end'} & config['data'].keys()
 
 
@@ -256,7 +256,7 @@ def test_longer_evaluation_context_preserves_targets_scaling_and_checkpoint(tmp_
     checkpoint.write_bytes(b'unchanged checkpoint')
     monkeypatch.setattr(evaluator.checkpoints, 'load_model', lambda *a, **kw: (model, state, config))
     tables = []
-    def read_table(name, root, *, lookback, horizon):
+    def read_table(name, root, *, lookback, horizon, time_feature_mode, calendar_timezone=None):
         table = fake_table(lookback, horizon, train_end=700, val_end=800, test_end=900)
         table.train_std = torch.arange(1, 8, dtype=torch.float32)
         tables.append(table)
@@ -326,7 +326,7 @@ def test_evaluation_full_test_origins_and_separate_c7_schema(tmp_path, monkeypat
     assert len(results) == 2
     assert all(r['n_origins'] == 5 and r['n_variables'] == 7 for r in results)
     assert all(r['train_channels'] == train_channels and r['eval_channels'] == 7 for r in results)
-    assert all(r['input_feature_count'] == 47 for r in results)
+    assert all(r['input_feature_count'] == 42 for r in results)
     assert all(inputs.z_context.shape[-1] == 7 for inputs in model.calls)
     assert config['data']['channels'] == train_channels and 'columns' not in config['data']
     for name in ['ETTh1', 'ETTh2']:

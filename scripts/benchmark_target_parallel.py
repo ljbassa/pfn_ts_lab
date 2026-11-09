@@ -316,7 +316,8 @@ def benchmark(args, report):
     data, training = cfg["data"], cfg["training"]
     pairs = resolve_length_pairs(data)
     bank = CorpusBank(data["train_corpus"], strict=True, allow_smoke=False,
-                      calendar_start=data.get("calendar_start", DEFAULT_CALENDAR_START))
+                      calendar_start=data.get("calendar_start", DEFAULT_CALENDAR_START),
+                      time_feature_mode=cfg['module'].get('time_feature_mode','relative'))
     if bank.manifest["purpose"] != "train" or bank.manifest["usage_profile"] != "full":
         raise ValueError("Benchmark requires the actual full training corpus")
     if bank.channels != data["channels"] or bank.length < max(L + H for L, H in pairs):

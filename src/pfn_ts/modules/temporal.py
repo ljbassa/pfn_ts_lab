@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import math
 import torch
 from torch import Tensor, nn
-from .time import RunningCalendarTimeFeatures, build_time_features
+from .time import ContinuousCalendarTimeFeatures, RunningCalendarTimeFeatures, build_time_features
 
 
 @dataclass
@@ -87,16 +87,20 @@ class TemporalFeatureGenerator(nn.Module):
         B,L,C=z_context.shape
         origin=t_context[:,-1:]
         times=torch.cat([t_context,t_query],dim=1)
-        if isinstance(self.time,RunningCalendarTimeFeatures):
+        if isinstance(self.time,ContinuousCalendarTimeFeatures):
+            if time_features_context is None or time_features_query is None:
+                raise ValueError('Continuous calendar14 features require context/query metadata')
+            psi=self.time(t_context,t_query,
+                          precomputed=torch.cat([time_features_context,time_features_query],dim=1))
+        elif isinstance(self.time,RunningCalendarTimeFeatures):
             psi_context=self.time(t_context,origin,precomputed=time_features_context)
             psi_query=self.time(t_query,origin,precomputed=time_features_query)
             psi=torch.cat([psi_context,psi_query],dim=1)
         else:
             # Preserve the historical single-call relative-feature arithmetic.
             psi=self.time(times,origin)
-        # Raw running coordinates/year can dominate attention logits and make
-        # learned features constant. Stabilize only the learned projection/query
-        # inputs per timestamp; the PFN table below retains all 19 raw columns.
+        # Preserve the legacy 19D learned-input stabilization exactly. The new
+        # bounded 14D basis goes directly into embedding/query projections.
         learned_psi=(torch.nn.functional.layer_norm(psi,(psi.shape[-1],))
                      if isinstance(self.time,RunningCalendarTimeFeatures) else psi)
         e=self.value_embedding(z_context.unsqueeze(-1))+self.time_embedding(learned_psi[:,:L])[:,:,None,:]
@@ -120,6 +124,12 @@ class TimeOnlyFeatureGenerator(nn.Module):
     def forward(self,z_context,t_context,t_query, *,
                 time_features_context=None,time_features_query=None):
         origin=t_context[:,-1:]
+        if isinstance(self.time,ContinuousCalendarTimeFeatures):
+            if time_features_context is None or time_features_query is None:
+                raise ValueError('Continuous calendar14 features require context/query metadata')
+            psi=self.time(t_context,t_query,
+                          precomputed=torch.cat([time_features_context,time_features_query],dim=1))
+            return FeatureTable(psi[:,:t_context.shape[1]],psi[:,t_context.shape[1]:])
         if isinstance(self.time,RunningCalendarTimeFeatures):
             return FeatureTable(
                 self.time(t_context,origin,precomputed=time_features_context),

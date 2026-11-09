@@ -66,7 +66,7 @@ def main():
         all(torch.equal(v, initial40['feature_state'][k]) for k,v in initial160['feature_state'].items()))
     report['same_initial_backbone_identity'] = initial160['backbone_identity'] == initial40['backbone_identity']
     del initial160, initial40
-    tables = {name: read_table(name, ROOT/'assets/data', lookback=96, horizon=96)
+    tables = {name: read_table(name, ROOT/'assets/data', lookback=96, horizon=96, time_feature_mode='relative')
               for name in ('ETTh1', 'ETTh2')}
     for name, table in tables.items():
         ds = stratified_origins(EpisodeDataset(table, 'val', stride=1), 240)
@@ -100,6 +100,10 @@ def main():
         model.eval()
         before = state_digest(model)
         for name, table in tables.items():
+            mode = cfg['module'].get('time_feature_mode', 'relative')
+            if table.time_feature_mode != mode:
+                table = read_table(name, ROOT/'assets/data', lookback=96, horizon=96,
+                                   time_feature_mode=mode)
             ds = stratified_origins(EpisodeDataset(table, 'val', stride=1), 240)
             items = [ds[i] for i in (0, 79, 159, 239)]
             with torch.no_grad():

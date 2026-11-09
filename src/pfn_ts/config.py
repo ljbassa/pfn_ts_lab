@@ -5,8 +5,20 @@ from pathlib import Path
 from typing import Any
 import json
 import yaml
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .modules.time import validate_time_feature_config
+
+
+def validate_calendar_timezone(timezone) -> None:
+    if timezone is None:
+        return
+    if not isinstance(timezone, str):
+        raise ValueError('data.calendar_timezone must be a timezone name or null')
+    try:
+        ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError('data.calendar_timezone must name a valid timezone') from exc
 
 
 def merge(base: dict, update: dict) -> dict:
@@ -19,6 +31,7 @@ def merge(base: dict, update: dict) -> dict:
 def with_defaults(config: dict) -> dict:
     """Normalize optional additions when reading both old and new run configs."""
     cfg=deepcopy(config)
+    cfg.get('data',{}).setdefault('calendar_timezone',None)
     cfg.get('policy',{}).setdefault('feature_mode','trainable')
     backbone=cfg.get('backbone',{})
     for key,value in {'output_mode':'multi_output','mlp_hidden_dims':[64,64],
@@ -66,6 +79,7 @@ def validate(c: dict) -> None:
         if key not in c:
             raise ValueError(f"Missing config group: {key}")
     d = c['data']
+    validate_calendar_timezone(d.get('calendar_timezone'))
     if not 0 < d['train_end'] < d['val_end'] < d['test_end']:
         raise ValueError('Expected 0 < train_end < val_end < test_end')
     if d['lookback'] < 2 or d['horizon'] < 1:

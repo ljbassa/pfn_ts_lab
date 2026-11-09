@@ -72,7 +72,8 @@ def train(o):
     cfg['data']['csv_path']=str(Path(o['data_root'])/Path(cfg['data']['csv_path']).name)
     L,H=int(cfg['data']['lookback']),int(cfg['data']['horizon'])
     if o['mode']!='real' and not o['bank']:raise ValueError('Synthetic/mixed training requires --bank')
-    bank=(SyntheticBank(o['bank'], calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START))
+    bank=(SyntheticBank(o['bank'], calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START),
+                        time_feature_mode=cfg['module'].get('time_feature_mode','relative'))
           if o['bank'] else None)
     channels=len(cfg['data']['columns'])
     if bank and (bank.channels<channels or bank.arrays['train'].shape[1]<L+H):
@@ -84,7 +85,8 @@ def train(o):
     if any(p.requires_grad for p in model.backbone.parameters()):raise RuntimeError('Parent backbone is not frozen')
     if model.backbone.debug_only and not cfg['training'].get('allow_debug_backbone'):
         raise ValueError('Debug model is not a pretrained PFN')
-    tables={n:read_table(n,o['data_root'],L,H) for n in exposure}
+    tables={n:read_table(n,o['data_root'],L,H,time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone')) for n in exposure}
     pools={n:train_pool(tables[n],1.0) for n in real_sources}
     source_manifests={n:dict(data_config=t.cfg,manifest=t.manifest()) for n,t in tables.items()}
     if parent.get('source_manifests'):
@@ -209,7 +211,9 @@ def evaluate_continuation(path,targets,*,device='cuda:0',data_root='assets/data'
     if saved.get('synthetic_suite')!=SUITE:raise ValueError('Use the existing ETT evaluator for legacy checkpoints')
     exposure=checkpoints.source_names(saved);results=[];before=state_digest(model)
     for name in targets:
-        table=read_table(name,data_root,cfg['data']['lookback'],cfg['data']['horizon'])
+        table=read_table(name,data_root,cfg['data']['lookback'],cfg['data']['horizon'],
+                         time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone'))
         regime,unseen=provenance(exposure,name)
         meta=dict(variant='B2',phase=saved['phase'],seed=cfg['run']['seed'],regime=regime,
             source_datasets=exposure,selected_step=saved['step'],debug_only=model.backbone.debug_only,

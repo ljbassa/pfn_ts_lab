@@ -24,7 +24,7 @@ def eval_checkpoint(path,split,allow_test,device=None,lookback=None,horizon=None
     if horizon: cfg['data']['horizon']=horizon
     if stride: cfg['evaluation']['stride']=stride
     validate(cfg);seed_all(cfg['run']['seed'],cfg['run']['deterministic'])
-    table=SeriesTable.read(cfg['data']);model=TemporalPFN(cfg).to(cfg['run']['device'])
+    table=SeriesTable.read(cfg['data'],time_feature_mode=cfg['module'].get('time_feature_mode','relative'));model=TemporalPFN(cfg).to(cfg['run']['device'])
     restore_model(model,saved,table)
     outdir=outdir or Path(path).parent/f"eval_{Path(path).stem}_{split}_L{cfg['data']['lookback']}_H{cfg['data']['horizon']}"
     result=evaluate(model,table,split,cfg,outdir,{'variant':'B1' if saved['phase']=='initial' and Path(path).stem=='initial' else 'B2',
@@ -37,7 +37,7 @@ def baseline(cfg,split,allow_test,outdir=None):
     cfg=deepcopy(cfg);cfg['run']['variant']='B0';cfg['policy']['mode']='frozen'
     cfg['evaluation']['allow_test']=allow_test
     seed_all(cfg['run']['seed'],cfg['run']['deterministic'])
-    table=SeriesTable.read(cfg['data']);model=TemporalPFN(cfg).to(cfg['run']['device'])
+    table=SeriesTable.read(cfg['data'],time_feature_mode=cfg['module'].get('time_feature_mode','relative'));model=TemporalPFN(cfg).to(cfg['run']['device'])
     out=Path(outdir or cfg['run']['output_dir'])
     info={'variant':'B0','seed':cfg['run']['seed'],'backbone':model.backbone.identity(),'debug_only':model.backbone.debug_only}
     score=evaluate(model,table,split,cfg,out,info)
@@ -81,7 +81,7 @@ def main():
     cfg=load_config(args.config,args.set)
     if args.command=='train': train(cfg,args.resume);return
     if args.command=='baseline': baseline(cfg,args.split,args.allow_test,args.out);return
-    table=SeriesTable.read(cfg['data'])
+    table=SeriesTable.read(cfg['data'],time_feature_mode=cfg['module'].get('time_feature_mode','relative'))
     if args.command=='audit':
         info=split_audit(table,'artifacts/split_audit.json');print(json.dumps(info,indent=2));return
     seed_all(cfg['run']['seed'],cfg['run']['deterministic'])

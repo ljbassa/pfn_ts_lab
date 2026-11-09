@@ -99,7 +99,9 @@ def real_metrics(model, cfg):
     scores = {}
     with validation_context(model):
         for name in opts['real_datasets']:
-            table = read_table(name, opts['real_data_root'], cfg['data']['lookback'], cfg['data']['horizon'])
+            table = read_table(name, opts['real_data_root'], cfg['data']['lookback'], cfg['data']['horizon'],
+                               time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone'))
             expected = getattr(model, '_fresh_real_validation_manifest', None)
             if expected is not None and _real_table_identity(table, cfg) != expected[name]:
                 raise ValueError(f'Real validation data/metric/origins changed: {name}')
@@ -132,7 +134,9 @@ def real_validation_identity(cfg):
     identities = {}
     for name in cfg['validation']['real_datasets']:
         table = read_table(name, cfg['validation']['real_data_root'],
-                           cfg['data']['lookback'], cfg['data']['horizon'])
+                           cfg['data']['lookback'], cfg['data']['horizon'],
+                           time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone'))
         identities[name] = _real_table_identity(table, cfg)
     digest = hashlib.sha256(json.dumps(identities, sort_keys=True).encode()).hexdigest()
     return identities, digest

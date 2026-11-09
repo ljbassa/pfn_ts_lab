@@ -114,7 +114,8 @@ def train(cfg, options, resume=None):
     device=torch.device(cfg['run']['device'])
     if device.type=='cuda' and not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     L,H=cfg['data']['lookback'],cfg['data']['horizon']
-    tables={n:read_table(n,o['data_root'],L,H) for n in names}
+    tables={n:read_table(n,o['data_root'],L,H,time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone')) for n in names}
     cfg['data']=deepcopy(tables[names[0]].cfg)
     cfg['evaluation']['allow_test']=False
     pools={n:train_pool(t,o['train_fraction']) for n,t in tables.items()}
@@ -249,7 +250,8 @@ def evaluate_checkpoint(path, targets, *, device=None,data_root=None,split='test
     cfg['evaluation']['save_predictions']=save_predictions
     root=data_root or Path(saved['config']['data']['csv_path']).parent
     L=lookback or cfg['data']['lookback'];H=horizon or cfg['data']['horizon']
-    tables={n:read_table(n,root,L,H) for n in targets}
+    tables={n:read_table(n,root,L,H,time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone')) for n in targets}
     before=state_digest(model)
     if 'B1' in variants:
         initial_path=Path(path).parent/'initial.pt'

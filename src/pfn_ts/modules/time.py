@@ -1,4 +1,4 @@
-"""Horizon-independent real-time features. No date lookup / H-dependent scaling."""
+"""Legacy time bases and bounded, episode-local continuous calendar features."""
 import math
 import torch
 from torch import nn
@@ -25,8 +25,8 @@ class TimeFeatures(nn.Module):
 def validate_time_feature_config(cfg):
     """Validate a module config without adding keys to saved legacy configs."""
     mode = cfg.get('time_feature_mode', 'relative')
-    if mode not in ('relative', 'running_calendar'):
-        raise ValueError('module.time_feature_mode must be relative or running_calendar')
+    if mode not in ('relative', 'running_calendar', 'continuous_calendar14'):
+        raise ValueError('module.time_feature_mode must be relative, running_calendar or continuous_calendar14')
     if mode == 'relative':
         periods = cfg.get('periods_hours', (6., 24., 168., 720.))
         if (not isinstance(periods, (list, tuple)) or not periods or
@@ -42,6 +42,9 @@ def validate_time_feature_config(cfg):
 def time_feature_dim(cfg):
     """Return d_psi for a module config; a missing selector means legacy mode."""
     validate_time_feature_config(cfg)
+    if cfg.get('time_feature_mode', 'relative') == 'continuous_calendar14':
+        from ..data.continuous_calendar import CONTINUOUS_CALENDAR_FEATURE_NAMES
+        return len(CONTINUOUS_CALENDAR_FEATURE_NAMES)
     if cfg.get('time_feature_mode', 'relative') == 'running_calendar':
         from ..data.calendar import RUNNING_CALENDAR_FEATURE_NAMES
         return len(RUNNING_CALENDAR_FEATURE_NAMES)
@@ -51,6 +54,9 @@ def time_feature_dim(cfg):
 def time_feature_names(cfg):
     """Names in the actual feature-table order, including legacy sin/cos order."""
     validate_time_feature_config(cfg)
+    if cfg.get('time_feature_mode', 'relative') == 'continuous_calendar14':
+        from ..data.continuous_calendar import CONTINUOUS_CALENDAR_FEATURE_NAMES
+        return tuple(CONTINUOUS_CALENDAR_FEATURE_NAMES)
     if cfg.get('time_feature_mode', 'relative') == 'running_calendar':
         from ..data.calendar import RUNNING_CALENDAR_FEATURE_NAMES
         return tuple(RUNNING_CALENDAR_FEATURE_NAMES)
@@ -89,9 +95,34 @@ class RunningCalendarTimeFeatures(nn.Module):
         return features
 
 
+class ContinuousCalendarTimeFeatures(nn.Module):
+    """Fourteen bounded inputs; running coordinates follow the current horizon."""
+
+    out_dim = 14
+
+    def forward(self, context_times, query_times, precomputed=None):
+        from ..data.continuous_calendar import assemble14
+        if (not isinstance(context_times, torch.Tensor) or context_times.ndim != 2 or
+                not isinstance(query_times, torch.Tensor) or query_times.ndim != 2 or
+                context_times.shape[0] != query_times.shape[0]):
+            raise ValueError('Continuous calendar context/query times must have matching [B,T] shapes')
+        expected = (context_times.shape[0], context_times.shape[1] + query_times.shape[1], self.out_dim)
+        if not isinstance(precomputed, torch.Tensor) or tuple(precomputed.shape) != expected:
+            actual = tuple(precomputed.shape) if isinstance(precomputed, torch.Tensor) else None
+            raise ValueError(f'Continuous calendar metadata must align with timestamps: '
+                             f'expected {expected}, got {actual}')
+        if not torch.isfinite(precomputed).all():
+            raise ValueError('Continuous calendar metadata must be finite')
+        # Recompute rather than reuse the cached normalized index/elapsed pair:
+        # shortening/reordering the known query changes its normalization domain.
+        return assemble14(precomputed[..., 2:], context_times, query_times)
+
+
 def build_time_features(cfg):
     """Select the explicit new frontend or the exact historical TimeFeatures."""
     validate_time_feature_config(cfg)
+    if cfg.get('time_feature_mode', 'relative') == 'continuous_calendar14':
+        return ContinuousCalendarTimeFeatures()
     if cfg.get('time_feature_mode', 'relative') == 'running_calendar':
         return RunningCalendarTimeFeatures()
     return TimeFeatures(cfg.get('periods_hours', (6., 24., 168., 720.)),

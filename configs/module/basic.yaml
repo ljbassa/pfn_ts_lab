@@ -1,5 +1,5 @@
 module:
-  time_feature_mode: running_calendar
+  time_feature_mode: continuous_calendar14
   d_model: 64
   n_heads: 4
   n_layers: 1

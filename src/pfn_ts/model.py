@@ -17,7 +17,8 @@ class TemporalPFN(nn.Module):
                                 else TemporalFeatureGenerator(cfg['module']))
         backbone_cfg=dict(cfg['backbone'])
         if (backbone_cfg['name']=='limix' and self.variant!='B0' and
-                cfg['module'].get('time_feature_mode','relative')=='running_calendar'):
+                cfg['module'].get('time_feature_mode','relative') in
+                    ('running_calendar','continuous_calendar14')):
             # Calendar metadata is fixed input, not an adaptable frontend output.
             # Keep this execution setting out of the saved user configuration.
             backbone_cfg['fixed_input_features']=self.feature_generator.time.out_dim

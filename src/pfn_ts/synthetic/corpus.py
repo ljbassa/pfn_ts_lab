@@ -18,6 +18,7 @@ import torch
 
 from ..data.episodes import EpisodeBatch, ForecastInputs, collate_episodes
 from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
+from ..data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
 from ..engine.repro import atomic_json, sha256_file
 
 FORMAT = 'pfn-ts-official-corpus-v2'
@@ -258,7 +259,10 @@ def import_arrow(correlated_files, independent_files, out, *, origin,
 
 class CorpusBank:
     def __init__(self, root, verify=True, strict=True, allow_smoke=False, cache_shards=2,
-                 calendar_start=DEFAULT_CALENDAR_START):
+                 calendar_start=DEFAULT_CALENDAR_START, time_feature_mode='continuous_calendar14'):
+        if time_feature_mode not in ('relative', 'running_calendar', 'continuous_calendar14'):
+            raise ValueError('Unknown time feature mode')
+        self.time_feature_mode = time_feature_mode
         self.root = Path(root)
         self.manifest = json.loads((self.root / 'manifest.json').read_text())
         m = self.manifest
@@ -297,9 +301,10 @@ class CorpusBank:
         if self.channels not in (20, 40, 80, 160) or self.length < 2 or not math.isfinite(self.step_hours) or self.step_hours <= 0:
             raise ValueError('Invalid corpus shape/time mapping')
         self.calendar_start = calendar_start
-        self.time_features = synthetic_time_features(
-            torch.arange(self.length, dtype=torch.float64) * self.step_hours,
-            calendar_start=calendar_start)
+        timeline = torch.arange(self.length, dtype=torch.float64) * self.step_hours
+        self.time_features = (calendar_phases(pseudo_timestamps(timeline, calendar_start=calendar_start))
+                              if time_feature_mode == 'continuous_calendar14' else
+                              synthetic_time_features(timeline, calendar_start=calendar_start))
         self.cache_shards = max(1, int(cache_shards))
         self._cache = OrderedDict()
         self.realizations = {}
@@ -375,6 +380,8 @@ class CorpusBank:
             z *= rng.normal(1.0, noise, size=z.shape).astype(np.float32)
         times = torch.arange(start, start + L + H, dtype=torch.float64) * self.step_hours
         time_features = self.time_features[start:start + L + H]
+        if self.time_feature_mode == 'continuous_calendar14':
+            time_features = assemble14(time_features, times[:L], times[L:])
         origin = int(ref['trajectory']) * (self.length + 1) + start + L
         return EpisodeBatch(ForecastInputs(torch.from_numpy(z[:L].copy()), times[:L], times[L:],
                                           time_features[:L].clone(), time_features[L:].clone()),

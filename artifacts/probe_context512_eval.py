@@ -27,7 +27,9 @@ def main():
                   purpose='Execution timing and numerical equivalence only; no model selection or fitting',
                   max_train_standardized_difference_tolerance=1e-4, cases=[])
     for name in ('ETTh1', 'ETTh2'):
-        table = read_table(name, ROOT / 'assets/data', lookback=512, horizon=96)
+        table = read_table(name, ROOT / 'assets/data', lookback=512, horizon=96,
+                           time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone'))
         ds = EpisodeDataset(table, 'val')
         indices = [round(i * (len(ds)-1) / 7) for i in range(8)]
         items = [ds[i] for i in indices]

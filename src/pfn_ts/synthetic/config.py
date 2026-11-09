@@ -8,7 +8,7 @@ import json
 import math
 import yaml
 
-from ..config import merge
+from ..config import merge, validate_calendar_timezone
 from ..data.calendar import DEFAULT_CALENDAR_START
 from ..modules.time import time_feature_dim, validate_time_feature_config
 from .lengths import resolve_length_pairs
@@ -58,6 +58,7 @@ def _config_defaults(config):
     data.setdefault('length_mode', 'fixed')
     data.setdefault('length_pairs', [])
     data.setdefault('calendar_start', DEFAULT_CALENDAR_START)
+    data.setdefault('calendar_timezone', None)
     config.setdefault('policy', {}).setdefault('feature_mode', 'trainable')
     backbone = config.setdefault('backbone', {})
     for key, value in dict(mlp_hidden_dims=[64, 64], mlp_dropout=0.0,
@@ -101,6 +102,7 @@ def validate_config(config):
     if any(config.get(key) for key in ['parent', 'init_from', 'init-from']):
         raise ValueError('Pass checkpoint initialization through --init-from, not YAML parent/init_from')
     d, t, v = config['data'], config['training'], config['validation']
+    validate_calendar_timezone(d.get('calendar_timezone'))
     validate_time_feature_config(config['module'])
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
     if not isinstance(calendar_start, str):
@@ -177,8 +179,9 @@ def validate_config(config):
         time_dim = time_feature_dim(config['module'])
         if (config['module']['features_per_variable'] != 4 or
                 (config['module'].get('time_feature_mode','relative') == 'relative' and time_dim != 9)):
-            raise ValueError(f'Full profile requires p=4 and d_psi=9 for relative or '
-                             f'd_psi=19 for running_calendar (P_train={time_dim + 4 * channels})')
+            raise ValueError(f'Full profile requires p=4; d_psi=9 for relative, '
+                             f'19 for running_calendar or 14 for continuous_calendar14 '
+                             f'(P_train={time_dim + 4 * channels})')
     elif profile == 'mixed_channels':
         if (not channel_mix or d['channels'] != 160 or
                 (not variable_lengths and (d['lookback'], d['horizon']) != (96, 96))):
@@ -187,8 +190,8 @@ def validate_config(config):
         if (config['module']['features_per_variable'] != 4 or
                 (config['module'].get('time_feature_mode','relative') == 'relative' and
                  time_feature_dim(config['module']) != 9)):
-            raise ValueError('mixed_channels uses p=4 and d_psi=9 for relative or '
-                             'd_psi=19 for running_calendar frontend transfer')
+            raise ValueError('mixed_channels uses p=4; d_psi=9 for relative, '
+                             '19 for running_calendar or 14 for continuous_calendar14')
     elif profile != 'debug_smoke' or not config.get('debug_smoke', False):
         raise ValueError('Any reduced fixture must be explicitly labeled debug_smoke')
     if not d.get('train_corpus'):

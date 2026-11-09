@@ -223,7 +223,7 @@ def test_evaluation_writes_requested_shapes_and_preserves_training_config(
     checkpoint.write_bytes(b'length evaluation fixture')
     monkeypatch.setattr(evaluator.checkpoints, 'load_model',
                         lambda *args, **kwargs: (model, saved_state(config), config))
-    monkeypatch.setattr(data, 'read_table', lambda name, root, *, lookback, horizon:
+    monkeypatch.setattr(data, 'read_table', lambda name, root, *, lookback, horizon, time_feature_mode, calendar_timezone=None:
                         fake_table(lookback, horizon, train_end=1000, val_end=1200, test_end=1600))
     result = evaluator.evaluate(checkpoint, ['ETTh1'], out=tmp_path / 'eval', allow_test=True,
                                 context_length=context_length, prediction_length=prediction_length,

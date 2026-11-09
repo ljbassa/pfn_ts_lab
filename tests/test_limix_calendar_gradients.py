@@ -48,9 +48,15 @@ def native_like_adapter(tmp_path, monkeypatch):
     return create
 
 
-def _features(frontend=None):
+def _features(frontend=None, time_dim=19):
     times = torch.arange(22, dtype=torch.float32)
-    calendar = synthetic_time_features(times.double())[None]
+    if time_dim == 14:
+        import pandas as pd
+        from pfn_ts.data.continuous_calendar import continuous_calendar_features
+        timestamps = pd.date_range('2000-01-01', periods=22, freq='h')
+        calendar = continuous_calendar_features(timestamps[:16], timestamps[16:])[None]
+    else:
+        calendar = synthetic_time_features(times.double())[None]
     basis = torch.stack([torch.sin(times / 3), torch.cos(times / 5)], -1)[None]
     if frontend is None:
         learned = torch.cat([basis, basis.square()], -1)
@@ -59,18 +65,19 @@ def _features(frontend=None):
     return torch.cat([calendar, learned], -1)
 
 
-def test_constant_calendar_guard_preserves_forward_and_restores_common_x_gradients(native_like_adapter):
-    unsafe = native_like_adapter()
-    guarded = native_like_adapter(19)
-    values = _features()
+@pytest.mark.parametrize('time_dim', [14, 19])
+def test_constant_calendar_guard_preserves_forward_and_restores_common_x_gradients(native_like_adapter, time_dim):
+    unsafe = native_like_adapter(width=time_dim + 4)
+    guarded = native_like_adapter(time_dim, width=time_dim + 4)
+    values = _features(time_dim=time_dim)
     xc = values[:, :16].clone().requires_grad_(True)
     xq = values[:, 16:].clone().requires_grad_(True)
     labels = torch.zeros(1, 16)
     reference = unsafe.forward_scalar(xc, labels, xq)
     reference.square().mean().backward()
     assert torch.isfinite(reference).all()
-    assert not torch.isfinite(xc.grad[..., :19]).all()
-    assert torch.isfinite(xc.grad[..., 19:]).all()
+    assert not torch.isfinite(xc.grad[..., :time_dim]).all()
+    assert torch.isfinite(xc.grad[..., time_dim:]).all()
 
     guarded_context = values[:, :16].clone().requires_grad_(True)
     guarded_query = values[:, 16:].clone().requires_grad_(True)
@@ -79,16 +86,17 @@ def test_constant_calendar_guard_preserves_forward_and_restores_common_x_gradien
     actual.square().mean().backward()
     for inputs in (guarded_context, guarded_query):
         assert torch.isfinite(inputs.grad).all()
-        assert torch.count_nonzero(inputs.grad[..., :19]) == 0
-        assert torch.count_nonzero(inputs.grad[..., 19:]) > 0
+        assert torch.count_nonzero(inputs.grad[..., :time_dim]) == 0
+        assert torch.count_nonzero(inputs.grad[..., time_dim:]) > 0
     assert all(parameter.grad is None for parameter in guarded.parameters())
 
 
-def test_guard_preserves_finite_nonzero_frontend_parameter_gradients(native_like_adapter):
-    adapter = native_like_adapter(19)
+@pytest.mark.parametrize('time_dim', [14, 19])
+def test_guard_preserves_finite_nonzero_frontend_parameter_gradients(native_like_adapter, time_dim):
+    adapter = native_like_adapter(time_dim, width=time_dim + 4)
     torch.manual_seed(41)
     frontend = nn.Linear(2, 4, bias=False)
-    values = _features(frontend)
+    values = _features(frontend, time_dim=time_dim)
     prediction = adapter.forward_scalar(values[:, :16], torch.zeros(1, 16), values[:, 16:])
     prediction.square().mean().backward()
     assert frontend.weight.grad is not None
@@ -121,6 +129,10 @@ def test_fixed_input_count_must_leave_a_learned_suffix(native_like_adapter, coun
 
 
 @pytest.mark.parametrize('mode,variant,name,expected', [
+    ('continuous_calendar14', 'B2', 'limix', 14),
+    ('continuous_calendar14', 'B1', 'limix', 14),
+    ('continuous_calendar14', 'B0', 'limix', None),
+    ('continuous_calendar14', 'B2', 'debug_ridge', None),
     ('running_calendar', 'B2', 'limix', 19),
     ('running_calendar', 'B1', 'limix', 19),
     ('running_calendar', 'B0', 'limix', None),
@@ -147,7 +159,7 @@ def test_model_injects_only_calendar_limix_execution_guard(cfg, monkeypatch, mod
     assert cfg == before
 
 
-@pytest.mark.parametrize('count', [0, 19])
+@pytest.mark.parametrize('count', [0, 14, 19])
 def test_target_workers_receive_primary_guard_without_changing_saved_config(cfg, monkeypatch, count):
     model = model_module.TemporalPFN(cfg)
     model.backbone.fixed_input_features = count

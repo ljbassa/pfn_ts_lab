@@ -102,7 +102,7 @@ def test_invalid_running_coordinates_are_rejected(kwargs):
 
 
 def test_real_csv_metadata_keeps_global_origin_and_survives_collation(cfg):
-    table = SeriesTable.read(cfg['data'])
+    table = SeriesTable.read(cfg['data'], time_feature_mode='running_calendar')
     dataset = EpisodeDataset(table, 'val')
     batch = collate_episodes([dataset[0], dataset[2]]).to('cpu')
     for i, offset in enumerate((0, 2)):
@@ -119,7 +119,7 @@ def test_real_csv_metadata_keeps_global_origin_and_survives_collation(cfg):
 
 def test_calendar_frontend_uses_19_inputs_and_preserves_query_prefix_and_order(cfg):
     cfg['module']['time_feature_mode'] = 'running_calendar'
-    table = SeriesTable.read(cfg['data'])
+    table = SeriesTable.read(cfg['data'], time_feature_mode='running_calendar')
     inputs = collate_episodes([EpisodeDataset(table, 'train')[3]]).inputs
     model = TemporalPFN(cfg).eval()
     assert model.feature_generator.time_embedding.in_features == 19
@@ -146,13 +146,14 @@ def test_calendar_frontend_uses_19_inputs_and_preserves_query_prefix_and_order(c
 
 def test_future_values_never_determine_calendar_inputs_or_predictions(cfg):
     cfg['module']['time_feature_mode'] = 'running_calendar'
-    table = SeriesTable.read(cfg['data'])
+    table = SeriesTable.read(cfg['data'], time_feature_mode='running_calendar')
     dataset = EpisodeDataset(table, 'val')
     first = collate_episodes([dataset[0]])
     frame = pd.read_csv(cfg['data']['csv_path'])
     frame.loc[dataset.origins[0]:, cfg['data']['columns']] += 9999
     frame.to_csv(cfg['data']['csv_path'], index=False)
-    second = collate_episodes([EpisodeDataset(SeriesTable.read(cfg['data']), 'val')[0]])
+    second = collate_episodes([EpisodeDataset(SeriesTable.read(
+        cfg['data'], time_feature_mode='running_calendar'), 'val')[0]])
     assert not torch.equal(first.target, second.target)
     assert torch.equal(first.inputs.time_features_context, second.inputs.time_features_context)
     assert torch.equal(first.inputs.time_features_query, second.inputs.time_features_query)
@@ -194,7 +195,8 @@ def test_large_running_coordinates_keep_attention_and_gradients_finite(cfg, seed
 
 def test_calendar_mode_requires_metadata_and_time_only_retains_raw_columns(cfg):
     cfg['module']['time_feature_mode'] = 'running_calendar'
-    batch = collate_episodes([EpisodeDataset(SeriesTable.read(cfg['data']), 'train')[0]])
+    batch = collate_episodes([EpisodeDataset(SeriesTable.read(
+        cfg['data'], time_feature_mode='running_calendar'), 'train')[0]])
     generator = TimeOnlyFeatureGenerator(cfg['module'])
     result = generator(batch.inputs.z_context, batch.inputs.t_context, batch.inputs.t_query,
                        time_features_context=batch.inputs.time_features_context,
@@ -220,11 +222,14 @@ def test_old_unversioned_module_still_has_original_parameters_and_outputs(cfg):
     torch.testing.assert_close(original(batch.inputs), restored(batch.inputs), atol=0, rtol=0)
 
 
-def test_production_profiles_default_to_19_and_support_explicit_legacy_override():
+def test_production_profiles_default_to_14_and_support_explicit_legacy_overrides():
     config = load_config(ROOT/'configs/experiment/synthetic_full40_channel_96.yaml')
-    assert config['module']['time_feature_mode'] == 'running_calendar'
-    assert time_feature_dim(config['module']) == 19
-    assert 19 + 4 * config['data']['channels'] == 179
+    assert config['module']['time_feature_mode'] == 'continuous_calendar14'
+    assert time_feature_dim(config['module']) == 14
+    assert 14 + 4 * config['data']['channels'] == 174
+    calendar19 = load_config(ROOT/'configs/experiment/synthetic_full40_channel_96.yaml',
+                            ['module.time_feature_mode=running_calendar'])
+    assert time_feature_dim(calendar19['module']) == 19
     legacy = load_config(ROOT/'configs/experiment/synthetic_full40_channel_96.yaml',
                          ['module.time_feature_mode=relative'])
     assert time_feature_dim(legacy['module']) == 9

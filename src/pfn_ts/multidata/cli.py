@@ -51,7 +51,10 @@ def main():
             save_predictions=not a.no_save_predictions);return
     cfg=load_config(a.config,a.set)
     cfg['run'].update(variant='B2',seed=a.seed,device=a.device,output_dir=a.run)
+    timezone=cfg['data'].get('calendar_timezone')
     cfg['data']=data_config(a.sources[0],a.data_root,a.lookback,a.horizon)
+    if timezone is not None:
+        cfg['data']['calendar_timezone']=timezone
     opts=dict(sources=a.sources,select_on=a.select_on,exclude_station=a.exclude_station,
               data_root=a.data_root,updates=a.updates,val_every=a.val_every,val_origins=a.val_origins,
               patience=a.patience,train_fraction=a.train_fraction)

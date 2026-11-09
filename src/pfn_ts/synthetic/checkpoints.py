@@ -55,6 +55,13 @@ def restore_weights(model, saved, parts='both'):
     if parts not in ('both', 'features', 'backbone'):
         raise ValueError('load_parts must be both, features or backbone')
     if parts in ('both', 'features'):
+        target_mode = model.cfg['module'].get('time_feature_mode', 'relative')
+        source_mode = saved['config']['module'].get('time_feature_mode', 'relative')
+        if target_mode != source_mode:
+            raise ValueError(
+                f'Time-feature schema changed from {source_mode} to {target_mode}; '
+                'start a new run with a freshly initialized temporal frontend. '
+                'Evaluate or resume the old checkpoint using its saved time-feature mode.')
         if model.cfg['module'] != saved['config']['module']:
             raise ValueError('Feature-generator configuration differs from initialization checkpoint')
         model.feature_generator.load_state_dict(saved['feature_state'], strict=True)

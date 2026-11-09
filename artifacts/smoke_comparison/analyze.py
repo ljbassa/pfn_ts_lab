@@ -68,7 +68,9 @@ def diff_states(a,b):
 for name,dirname in names.items():
     run=ROOT/'artifacts'/dirname/'run'
     cfg=json.loads((run/'config.json').read_text())
-    bank=CorpusBank(run.parent/'validation_corpus',allow_smoke=True)
+    bank=CorpusBank(run.parent/'validation_corpus',allow_smoke=True,
+                    calendar_start=cfg['data'].get('calendar_start','2000-01-01 00:00:00'),
+                    time_feature_mode=cfg['module'].get('time_feature_mode','relative'))
     fixed=FixedValidation(bank,run/'validation_episodes.json')
     full_refs=[{'family':f,'trajectory':j,'start':s} for f in ['independent','correlated'] for j in range(bank.family_inventory[f]['trajectories']) for s in range(5)]
     entry={'run':str(run),'config':cfg,'history':list(csv.DictReader((run/'history.csv').open())),

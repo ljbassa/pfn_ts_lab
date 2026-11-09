@@ -14,6 +14,7 @@ import numpy as np
 import torch
 from ...data.episodes import ForecastInputs, EpisodeBatch, collate_episodes
 from ...data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
+from ...data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
 from ...engine.repro import atomic_json, sha256_file
 
 BANK_FORMAT = 'pfn-ts-lmc-bank-v1'
@@ -144,7 +145,11 @@ def generate_bank(out, *, train_count=2048,val_count=128,seed=3101,workers=1,cfg
 
 
 class SyntheticBank:
-    def __init__(self,root,verify=True,calendar_start=DEFAULT_CALENDAR_START):
+    def __init__(self,root,verify=True,calendar_start=DEFAULT_CALENDAR_START,
+                 time_feature_mode='continuous_calendar14'):
+        if time_feature_mode not in ('relative','running_calendar','continuous_calendar14'):
+            raise ValueError('Unknown time feature mode')
+        self.time_feature_mode=time_feature_mode
         self.root=Path(root);self.manifest=json.loads((self.root/'manifest.json').read_text())
         if self.manifest.get('format')!=BANK_FORMAT:raise ValueError('Unsupported synthetic bank format')
         self.digest=sha256_file(self.root/'manifest.json')
@@ -160,9 +165,10 @@ class SyntheticBank:
         self.step_hours=float(self.manifest['prior']['step_hours'])
         if self.step_hours<=0:raise ValueError('Invalid timestep')
         self.calendar_start=calendar_start
-        self.time_features=synthetic_time_features(
-            torch.arange(self.arrays['train'].shape[1],dtype=torch.float64)*self.step_hours,
-            calendar_start=calendar_start)
+        timeline=torch.arange(self.arrays['train'].shape[1],dtype=torch.float64)*self.step_hours
+        self.time_features=(calendar_phases(pseudo_timestamps(timeline,calendar_start=calendar_start))
+                            if time_feature_mode=='continuous_calendar14' else
+                            synthetic_time_features(timeline,calendar_start=calendar_start))
 
     @property
     def channels(self):return self.arrays['train'].shape[-1]
@@ -181,6 +187,8 @@ class SyntheticBank:
         if noise:z*=rng.normal(1.,noise,size=z.shape).astype(np.float32)
         times=torch.arange(start,start+L+H,dtype=torch.float64)*self.step_hours
         time_features=self.time_features[start:start+L+H]
+        if self.time_feature_mode=='continuous_calendar14':
+            time_features=assemble14(time_features,times[:L],times[L:])
         return EpisodeBatch(ForecastInputs(torch.from_numpy(z[:L].copy()),times[:L],times[L:],
                                           time_features[:L].clone(),time_features[L:].clone()),
                             torch.from_numpy(z[L:].copy()),torch.tensor(i*(arr.shape[1]+1)+start))

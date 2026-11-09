@@ -102,7 +102,9 @@ def main():
         model.eval()
         before = state_digest(model)
         for dataset in ('ETTh1', 'ETTh2'):
-            table = read_table(dataset, ROOT/'assets/data', lookback=96, horizon=96)
+            table = read_table(dataset, ROOT/'assets/data', lookback=96, horizon=96,
+                               time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone'))
             ds = EpisodeDataset(table, 'test', stride=1)
             # Verify batching on spread-out test origins without using their labels.
             indices = torch.linspace(0, len(ds)-1, args.batch_size).long().tolist()

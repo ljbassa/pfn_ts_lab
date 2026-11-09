@@ -40,9 +40,12 @@ def data_config(name, root='assets/data', lookback=96, horizon=96):
                 lookback=int(lookback), horizon=int(horizon), require_hourly=s.step_hours == 1,
                 allow_context_before_split=True)
 
-def read_table(name, root='assets/data', lookback=96, horizon=96):
+def read_table(name, root='assets/data', lookback=96, horizon=96, *,
+               time_feature_mode='continuous_calendar14', calendar_timezone=None):
     cfg = data_config(name, root, lookback, horizon)
-    table = SeriesTable.read(cfg)
+    if calendar_timezone is not None:
+        cfg['calendar_timezone'] = calendar_timezone
+    table = SeriesTable.read(cfg, time_feature_mode=time_feature_mode)
     dt = table.hours[1:] - table.hours[:-1]
     if not torch.allclose(dt, torch.full_like(dt, SPECS[name].step_hours)):
         raise ValueError(f'{name}: expected intervals of {SPECS[name].step_hours} hours')
@@ -53,7 +56,7 @@ def verify_old_source(manifest, cfg, root_override=None):
     cfg = deepcopy(cfg)
     if root_override is not None:
         cfg['csv_path'] = str(Path(root_override)/Path(cfg['csv_path']).name)
-    table = SeriesTable.read(cfg)
+    table = SeriesTable.read(cfg, time_feature_mode='relative')
     now = table.manifest()
     for key in ['file_sha256', 'columns', 'splits', 'train_metric_mean', 'train_metric_std']:
         if manifest.get(key) != now.get(key):

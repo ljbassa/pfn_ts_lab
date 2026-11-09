@@ -21,6 +21,8 @@ from .optimization import full_target_backward, profile_full_update
 from .schedules import restore_scheduler
 from .validation import evaluate_validation, SelectionController, real_validation_identity
 from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
+from ..data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
+from ..modules.time import time_feature_dim
 from ..data.episodes import ForecastInputs, EpisodeBatch
 from ..engine.checkpoints import capture_rng, restore_rng, cpu_state
 from ..engine.repro import atomic_json, seed_all, state_digest, environment_info, gradient_summary
@@ -44,8 +46,9 @@ def _banks(cfg, run):
     allow_smoke = cfg.get('profile_name') == 'debug_smoke' and cfg.get('debug_smoke', False)
     d, v = cfg['data'], cfg['validation']
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
+    time_mode = cfg['module'].get('time_feature_mode', 'relative')
     train_bank = CorpusBank(d['train_corpus'], strict=True, allow_smoke=allow_smoke,
-                            calendar_start=calendar_start)
+                            calendar_start=calendar_start, time_feature_mode=time_mode)
     if train_bank.manifest['purpose'] != 'train':
         raise ValueError('A validation corpus cannot serve as training data')
     if not allow_smoke and train_bank.manifest['usage_profile'] != 'full':
@@ -64,7 +67,7 @@ def _banks(cfg, run):
     val_bank = None
     if v['mode'] in ('synthetic', 'both'):
         val_bank = CorpusBank(d['validation_corpus'], strict=True, allow_smoke=allow_smoke,
-                              calendar_start=calendar_start)
+                              calendar_start=calendar_start, time_feature_mode=time_mode)
         validate_disjoint(train_bank, val_bank)
         if val_bank.channels != d['channels'] or val_bank.schema['step_hours'] != d['time_step_hours']:
             raise ValueError('Synthetic validation schema/time mapping must match the training profile')
@@ -87,9 +90,10 @@ def _banks(cfg, run):
                     fixed_validation_sha256=fixed.digest if fixed else None,
                     training_schema=dict(channels=d['channels'], lookback=d['lookback'],
                                          horizon=d['horizon'], time_step_hours=d['time_step_hours']))
-    if cfg['module'].get('time_feature_mode', 'relative') == 'running_calendar':
-        identity['training_schema'].update(time_feature_mode='running_calendar',
-                                          time_feature_count=19, calendar_start=calendar_start)
+    if time_mode in ('running_calendar', 'continuous_calendar14'):
+        identity['training_schema'].update(time_feature_mode=time_mode,
+                                          time_feature_count=time_feature_dim(cfg['module']),
+                                          calendar_start=calendar_start)
     if d.get('channel_mix'):
         identity['training_schema'].update(source_channels=d['channels'], channel_mix=d['channel_mix'],
                                           channel_sampling='random subsets without replacement per episode',
@@ -126,11 +130,15 @@ def _provenance(cfg, train_bank, val_bank):
                 lr_adaptation_metric=None,
                 timepfn_prior_used=True, complete_timepfn_training_reproduction=False,
                 debug_only=cfg.get('debug_smoke', False))
-    if cfg['module'].get('time_feature_mode', 'relative') == 'running_calendar':
+    if cfg['module'].get('time_feature_mode', 'relative') in ('running_calendar', 'continuous_calendar14'):
         provenance['synthetic_calendar'] = dict(
             calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START),
             running_index_origin='full synthetic trajectory, preserved across crops',
             elapsed_time_unit='hours')
+        if cfg['module'].get('time_feature_mode') == 'continuous_calendar14':
+            provenance['synthetic_calendar'].update(
+                running_index_origin='current context/query window; min-max normalized',
+                running_time_normalization='combined observed and known query times, never target values')
     return provenance
 
 
@@ -710,9 +718,13 @@ def _profile_pair(config, out, device=None, pair=None):
     model.train()
     z = torch.randn(B, L + H, C, device=dev)
     times = torch.arange(L+H, device=dev, dtype=torch.float64)[None].expand(B, -1)*cfg['data']['time_step_hours']
-    time_features = synthetic_time_features(
-        torch.arange(L+H, dtype=torch.float64)*cfg['data']['time_step_hours'],
-        calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START))
+    cpu_times = torch.arange(L+H, dtype=torch.float64)*cfg['data']['time_step_hours']
+    calendar_start = cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START)
+    if cfg['module'].get('time_feature_mode', 'relative') == 'continuous_calendar14':
+        time_features = assemble14(calendar_phases(pseudo_timestamps(cpu_times, calendar_start=calendar_start)),
+                                   cpu_times[:L], cpu_times[L:])
+    else:
+        time_features = synthetic_time_features(cpu_times, calendar_start=calendar_start)
     time_features = time_features.to(dev)[None].expand(B, -1, -1)
     batch = EpisodeBatch(ForecastInputs(
         z[:, :L], times[:, :L], times[:, L:],

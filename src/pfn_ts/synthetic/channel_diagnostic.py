@@ -228,7 +228,8 @@ def evaluate_channels(checkpoints_paths, *, out, device='cuda:0', subset_channel
         raise ValueError('Fixed validation manifest does not match the checkpoint')
     allow_smoke = cfg.get('profile_name') == 'debug_smoke' and cfg.get('debug_smoke', False)
     bank = CorpusBank(cfg['data']['validation_corpus'], strict=True, allow_smoke=allow_smoke,
-                      calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START))
+                      calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START),
+                      time_feature_mode=cfg['module'].get('time_feature_mode','relative'))
     if bank.manifest['purpose'] != 'validation' or bank.digest != initial.get('validation_corpus_sha256'):
         raise ValueError('Validation corpus identity/purpose does not match the checkpoint')
     fixed = FixedValidation(bank, manifest_copy)

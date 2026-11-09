@@ -24,7 +24,7 @@ def train(cfg, resume=None):
     seed=cfg['run']['seed'];seed_all(seed,cfg['run']['deterministic'])
     device=torch.device(cfg['run']['device'])
     if device.type=='cuda' and not torch.cuda.is_available(): raise RuntimeError('CUDA requested but unavailable')
-    table=SeriesTable.read(cfg['data'])
+    table=SeriesTable.read(cfg['data'],time_feature_mode=cfg['module'].get('time_feature_mode','relative'))
     run=Path(cfg['run']['output_dir'])
     if (run/'config.json').exists() and resume is None:
         raise FileExistsError(f'{run} already contains a run. Choose a new output_dir or use --resume.')

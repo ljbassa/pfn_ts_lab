@@ -96,7 +96,9 @@ def evaluate(path, datasets=('ETTh1', 'ETTh2'), *, out, device=None,
     source_hashes = {}
     selected_before = state_digest(model)
     for name in datasets:
-        table = read_table(name, data_root, lookback=eval_lookback, horizon=horizon)
+        table = read_table(name, data_root, lookback=eval_lookback, horizon=horizon,
+                           time_feature_mode=cfg['module'].get('time_feature_mode','relative'),
+                           calendar_timezone=cfg['data'].get('calendar_timezone'))
         if table.columns != COLUMNS or table.values.shape[-1] != 7:
             raise ValueError('ETTh evaluation uses the original seven channels, without padding')
         source_hashes[name] = table.file_sha256

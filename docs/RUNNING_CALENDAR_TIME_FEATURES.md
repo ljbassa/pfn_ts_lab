@@ -1,5 +1,8 @@
 # Running index + calendar time features
 
+이 문서는 기존 **19차원 `running_calendar` checkpoint 호환 모드**를 설명합니다.
+새 기본 14차원 모드는 [CONTINUOUS_CALENDAR14.md](CONTINUOUS_CALENDAR14.md)를 참고하세요.
+
 이 브랜치의 새 실험은 `module.time_feature_mode: running_calendar`를 사용합니다.
 시간 feature는 **running index 2개 + calendar feature 17개 = 19개**입니다.
 기존 상대 시간 표현은 `relative` 모드로 유지하며, 저장된 설정에 selector가 없는
