@@ -48,7 +48,8 @@ def _banks(cfg, run):
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
     time_mode = cfg['module'].get('time_feature_mode', 'relative')
     train_bank = CorpusBank(d['train_corpus'], strict=True, allow_smoke=allow_smoke,
-                            calendar_start=calendar_start, time_feature_mode=time_mode)
+                            calendar_start=calendar_start, time_feature_mode=time_mode,
+                            calendar_shift=d.get('calendar_shift'))
     if train_bank.manifest['purpose'] != 'train':
         raise ValueError('A validation corpus cannot serve as training data')
     if not allow_smoke and train_bank.manifest['usage_profile'] != 'full':
@@ -67,7 +68,8 @@ def _banks(cfg, run):
     val_bank = None
     if v['mode'] in ('synthetic', 'both'):
         val_bank = CorpusBank(d['validation_corpus'], strict=True, allow_smoke=allow_smoke,
-                              calendar_start=calendar_start, time_feature_mode=time_mode)
+                              calendar_start=calendar_start, time_feature_mode=time_mode,
+                              calendar_shift=d.get('calendar_shift'))
         validate_disjoint(train_bank, val_bank)
         if val_bank.channels != d['channels'] or val_bank.schema['step_hours'] != d['time_step_hours']:
             raise ValueError('Synthetic validation schema/time mapping must match the training profile')
@@ -103,6 +105,10 @@ def _banks(cfg, run):
                                           length_pairs=[list(pair) for pair in pairs],
                                           loss_weighting='equal length pairs over shuffled microbatch cycles; '
                                                          'mean context-normalized MSE per microbatch')
+    if d.get('shape_schedule', 'independent') != 'independent':
+        identity['training_schema']['shape_schedule'] = d['shape_schedule']
+    if train_bank.calendar_shift_identity is not None:
+        identity['training_schema']['calendar_shift'] = deepcopy(train_bank.calendar_shift_identity)
     if v['mode'] in ('real', 'both'):
         real_manifest, real_digest = real_validation_identity(cfg)
         identity.update(real_validation_manifest=real_manifest, real_validation_sha256=real_digest)
@@ -139,6 +145,11 @@ def _provenance(cfg, train_bank, val_bank):
             provenance['synthetic_calendar'].update(
                 running_index_origin='current context/query window; min-max normalized',
                 running_time_normalization='combined observed and known query times, never target values')
+        if train_bank.calendar_shift_identity is not None:
+            provenance['synthetic_calendar'].update(
+                episode_calendar_shift=deepcopy(train_bank.calendar_shift_identity),
+                target_values_and_generation_unchanged=True,
+                calendar_conditioned_target_generation=False)
     return provenance
 
 
@@ -377,7 +388,8 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
     mixture = {'channel_mix': d['channel_mix']} if d.get('channel_mix') else {}
     if d['length_mode'] != 'fixed':
         sampler = LengthMixtureSampler(train_bank, pairs, d['crop_stride'],
-                          cfg['run']['seed'], d.get('independent_first_updates'), **mixture)
+                          cfg['run']['seed'], d.get('independent_first_updates'),
+                          shape_schedule=d.get('shape_schedule', 'independent'), **mixture)
     else:
         sampler_type = MixedChannelSampler if d.get('channel_mix') else ExhaustiveSampler
         sampler = sampler_type(train_bank, d['lookback'], d['horizon'], d['crop_stride'],
@@ -393,6 +405,13 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
             sampling='one shape per microbatch; shuffled balanced length cycles',
             loss_weighting='mean context-normalized MSE per microbatch; accumulation mean',
             validation_episodes_per_length_and_channel=v['num_episodes'])
+        if d.get('shape_schedule') == 'balanced_cartesian':
+            provenance['length_mixture'].update(
+                shape_schedule=d['shape_schedule'],
+                sampling='one homogeneous (L,H,C) per microbatch; every L and C once per cycle; '
+                         'every (L,C) once per supercycle',
+                cycles_per_supercycle=len(pairs),
+                validation_total_episodes=v['num_episodes'] * len(pairs) * len(d['channel_mix']))
     if d.get('channel_mix'):
         provenance['channel_mixture'] = dict(
             source_channels=d['channels'], channel_counts=d['channel_mix'],
@@ -460,7 +479,7 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
     atomic_json(run / 'protocol.json', dict(protocol=SUITE, version=PROTOCOL_VERSION,
                 optimizer_update_definition='one successful optimizer.step after all microbatches and all targets',
                 input_schema=identity['training_schema'],
-                target_coverage=('all selected C targets per microbatch; uncapped C160 source corpus'
+                target_coverage=(f'all selected C targets per microbatch; uncapped C{d["channels"]} source corpus'
                                  if d.get('channel_mix') else 'all C targets each microbatch'),
                 loss=('balanced length cycles; each microbatch mean context-normalized MSE; accumulation mean'
                       if d['length_mode'] != 'fixed' else
@@ -578,6 +597,12 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                         micro_count += 1
                         channel_counts.append(C)
                         feature_widths.append(stats['feature_count'])
+                    if d.get('shape_schedule') == 'balanced_cartesian':
+                        cycle_size = len(pairs)
+                        for start in range(0, len(length_pairs), cycle_size):
+                            if (sorted(map(tuple, length_pairs[start:start + cycle_size])) != sorted(pairs)
+                                    or sorted(channel_counts[start:start + cycle_size]) != sorted(d['channel_mix'])):
+                                raise ValueError('Accumulation cycle must include each configured L and C exactly once')
                     gradients = gradient_summary(model)
                     # Some PFNs also own unused classification heads. Unused
                     # parameters are valid; every gradient that exists must be finite.
@@ -650,6 +675,9 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
             raise
     # Only an unvalidated final update is checked; normal loop already did it.
     if v['mode'] != 'none' and control.state['last_validation_update'] != update:
+        # A hard timeout can interrupt this final validation. Persist the latest
+        # committed accumulation boundary first; resume can finish its validation.
+        save('last.pt', 'initial' if update == 0 else 'trained', stop_reason)
         validate()
     save('last.pt', 'initial' if update == 0 else 'trained', stop_reason)
     atomic_json(run / 'training_summary.json', dict(global_update=update, stop_reason=stop_reason,

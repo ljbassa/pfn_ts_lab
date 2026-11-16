@@ -1,0 +1,18 @@
+# Conservative weights-only continuation from mixed-shape best6000.
+# Preserve the synthetic prior, all16shapes and the exact fixed256validation.
+includes:
+  - synthetic_continuous14_shape_calendar.yaml
+run:
+  seed: 2026111602
+  device: cuda:0
+  target_devices: [cuda:0, cuda:1, cuda:2, cuda:3, cuda:4, cuda:5]
+  output_dir: runs/synthetic/continuous14_shape_calendar_refine2h
+training:
+  max_updates: 1000
+  lr: 0.000001
+  scheduler:
+    name: cosine
+    start_update: 0
+    end_update: 1000
+    min_lr: 0.0000002
+  val_every: 500

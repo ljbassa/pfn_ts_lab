@@ -1,0 +1,43 @@
+# Continue the final synthetic frontend weights; preserve corpus/prior values.
+# Pair with scripts/run_shape_calendar_until.py and --init-from best38000.
+includes:
+  - synthetic_full40_continuous_calendar14_lr1e5.yaml
+profile_name: mixed_channels40
+data:
+  channels: 40
+  channel_mix: [7, 16, 24, 40]
+  length_mode: custom
+  length_pairs: [[96, 96], [192, 96], [336, 96], [512, 96]]
+  shape_schedule: balanced_cartesian
+  calendar_shift:
+    enabled: true
+    seed: 20261116
+    start_year: 2000
+    end_year: 2035
+    timezone: null
+run:
+  seed: 20261116
+  device: cuda:0
+  target_devices: [cuda:0, cuda:1, cuda:2, cuda:3]
+  output_dir: runs/synthetic/continuous14_shape_calendar
+backbone:
+  task_chunk_size: 2
+training:
+  max_updates: 1000000
+  lr: 0.000003
+  scheduler:
+    name: none
+  batch_size: 1
+  grad_accum_steps: 4
+  target_chunk_size: 2
+  clip_grad_norm: 1.0
+  val_every: 250
+  save_last_every: 10
+  log_every: 1
+  early_stopping:
+    enabled: false
+validation:
+  # Existing implementation defines this per (L,C): 16 * 16 = 256 total.
+  num_episodes: 16
+  fixed_seed: 910116
+  batch_size: 1

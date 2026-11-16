@@ -97,10 +97,53 @@ python scripts/ett_experiments.py evaluate \
   --out runs/ett_extension/eval/h2_to_h2_seed0
 ```
 
-All new modules start from the seed initialization, NOT the old ETTh1 module weights.
+By default, new modules start from the seed initialization, NOT the old ETTh1 module weights.
 The pretrained PFN is reused and frozen. Test after the source-validation choices
 are fixed. To inspect source validation instead, use `--split val` without `--allow-test`.
 This checks repeatability of the architecture on another dataset, NOT foundation-model transfer.
+
+## Synthetic checkpoint → supervised ETTh1/ETTh2 adaptation
+
+`train --init-from SYNTHETIC.pt` loads the existing frontend and frozen backbone
+before initial validation, and starts a new optimizer at step zero. The source
+module schema and backbone identity must match. This transfer path accepts
+synthetic-only parents; same-run continuation uses `--resume` instead. Source
+path, SHA256, step and provenance are retained in the new protocol/checkpoints.
+
+For four independent runs (ETTh1/ETTh2 × L96/L512, H96):
+
+```bash
+conda activate pfn-ts
+cd /home/jongboklee/pfn_ts_lab
+
+SOURCE="$PWD/runs/synthetic/c40_continuous14_96x96_100h_lr1e5_gpu0123_20261109_164837/best.pt"
+bash scripts/run_ett_finetune.sh \
+  --init-from "$SOURCE" \
+  --gpu-etth1 4 --gpu-etth2 5 \
+  --lr 0.00001 --updates 5000 \
+  --val-every 250 --val-origins 256 --patience 8 \
+  --evaluate
+```
+
+The launcher snapshots the parent once so all four runs use identical initial
+weights even if synthetic training continues updating its `best.pt`. GPU4 runs
+ETTh1 L96 then L512; GPU5 runs ETTh2 L96 then L512 concurrently with GPU4. Each
+process sees its assigned GPU as `cuda:0`. CPU affinities default to `4,5` and
+`6,7`, with OMP/MKL/OpenBLAS/NumExpr threads limited to one. Set `ETT_PYTHON`
+to select an explicit Python executable. `--dry-run` checks the source/schema
+and prints commands without creating runs or starting GPU work.
+
+Only the frontend trains, at constant LR 1e-5 and batch size one. Each run has
+a maximum of 5,000 updates, selects on 256 fixed spread-out SOURCE validation
+origins every 250 updates, and stops after eight checks without improvement.
+The transferred step-zero checkpoint is also a selection candidate. Official
+train/val/test boundaries are unchanged. `--val-origins 0` uses full validation.
+
+`--evaluate` scores the saved initial checkpoint (B1) and validation-selected
+best checkpoint (B2) on all stride-one test origins after training. The launcher
+writes `runs/ett_finetune/current14_TIMESTAMP/results.csv` plus per-run logs,
+checkpoints, metrics and prediction arrays. Omit `--evaluate` for training only.
+These are supervised ETT adaptation results, since ETT train labels are used.
 
 ## Experiment 3: does additional source data help? Matched-update control
 

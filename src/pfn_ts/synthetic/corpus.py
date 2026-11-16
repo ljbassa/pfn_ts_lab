@@ -20,6 +20,7 @@ from ..data.episodes import EpisodeBatch, ForecastInputs, collate_episodes
 from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
 from ..data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
 from ..engine.repro import atomic_json, sha256_file
+from .calendar_shift import CalendarShift, validate_calendar_shift
 
 FORMAT = 'pfn-ts-official-corpus-v2'
 PINNED_COMMIT = 'e11d5c2982b0e49b87873cbddcb7712641861268'
@@ -259,10 +260,14 @@ def import_arrow(correlated_files, independent_files, out, *, origin,
 
 class CorpusBank:
     def __init__(self, root, verify=True, strict=True, allow_smoke=False, cache_shards=2,
-                 calendar_start=DEFAULT_CALENDAR_START, time_feature_mode='continuous_calendar14'):
+                 calendar_start=DEFAULT_CALENDAR_START, time_feature_mode='continuous_calendar14',
+                 calendar_shift=None):
         if time_feature_mode not in ('relative', 'running_calendar', 'continuous_calendar14'):
             raise ValueError('Unknown time feature mode')
         self.time_feature_mode = time_feature_mode
+        self.calendar_shift = validate_calendar_shift(calendar_shift)
+        if self.calendar_shift['enabled'] and time_feature_mode != 'continuous_calendar14':
+            raise ValueError('Calendar shift requires continuous_calendar14 time features')
         self.root = Path(root)
         self.manifest = json.loads((self.root / 'manifest.json').read_text())
         m = self.manifest
@@ -297,6 +302,10 @@ class CorpusBank:
                 if counts['correlated'] < 15000 or (m['origin'] == 'official_generator_regenerated' and counts['independent'] < 20000):
                     raise ValueError('Reduced-row corpus cannot be relabelled full; use explicit smoke')
         self.digest = sha256_file(self.root / 'manifest.json')
+        self._calendar_shift = (CalendarShift(self.calendar_shift, self.digest)
+                                if self.calendar_shift['enabled'] else None)
+        self.calendar_shift_identity = (copy.deepcopy(self._calendar_shift.identity)
+                                        if self._calendar_shift is not None else None)
         self.channels, self.length, self.step_hours = int(m['channels']), int(m['length']), float(m['step_hours'])
         if self.channels not in (20, 40, 80, 160) or self.length < 2 or not math.isfinite(self.step_hours) or self.step_hours <= 0:
             raise ValueError('Invalid corpus shape/time mapping')
@@ -324,6 +333,8 @@ class CorpusBank:
                                  for family, item in m['families'].items()}
         self.schema = {'channels': self.channels, 'length': self.length, 'step_hours': self.step_hours,
                        'time_layout': m['time_layout'], 'families': copy.deepcopy(self.family_inventory)}
+        if self.calendar_shift_identity is not None:
+            self.schema['calendar_shift'] = copy.deepcopy(self.calendar_shift_identity)
 
     def _row(self, family, row):
         item = self.manifest['families'][family]
@@ -380,6 +391,14 @@ class CorpusBank:
             z *= rng.normal(1.0, noise, size=z.shape).astype(np.float32)
         times = torch.arange(start, start + L + H, dtype=torch.float64) * self.step_hours
         time_features = self.time_features[start:start + L + H]
+        if self._calendar_shift is not None:
+            # This key consumes no source, noise, or global RNG. Fixed validation
+            # noise seeds freeze its dates; revisited training windows can obtain
+            # another date when their independently sampled noise seed changes.
+            nonce = ref.get('noise_seed') if noise_seed is None else noise_seed
+            key = dict(family=ref['family'], trajectory=int(ref['trajectory']), start=start,
+                       L=int(L), H=int(H), effective_noise_seed=None if nonce is None else int(nonce))
+            time_features = calendar_phases(self._calendar_shift.timestamps(times, key))
         if self.time_feature_mode == 'continuous_calendar14':
             time_features = assemble14(time_features, times[:L], times[L:])
         origin = int(ref['trajectory']) * (self.length + 1) + start + L
@@ -503,13 +522,18 @@ class ExhaustiveSampler:
         return self.bank.batch(refs, self.L, self.H, noise)
 
     def state_dict(self):
-        return {'bank_digest': self.bank.digest, 'L': self.L, 'H': self.H,
+        state = {'bank_digest': self.bank.digest, 'L': self.L, 'H': self.H,
                 'stride': copy.deepcopy(self.stride), 'independent_first_updates': self.independent_first_updates,
                 'rng': copy.deepcopy(self.rng.bit_generator.state), 'order_rng': copy.deepcopy(self._order_rng_state),
                 'cursor': self.cursor, 'epoch': self.epoch, 'phase': self.phase,
                 'visited': {f: torch.from_numpy(v.copy()) for f, v in self.visited.items()}, 'exposures': dict(self.exposures)}
+        if self.bank.calendar_shift_identity is not None:
+            state['calendar_shift'] = copy.deepcopy(self.bank.calendar_shift_identity)
+        return state
 
     def load_state_dict(self, state):
+        if state.get('calendar_shift') != self.bank.calendar_shift_identity:
+            raise ValueError('Sampler resume changed calendar_shift')
         for key in ['bank_digest', 'L', 'H', 'stride', 'independent_first_updates']:
             current = self.bank.digest if key == 'bank_digest' else getattr(self, key)
             if state[key] != current:
@@ -556,6 +580,8 @@ class FixedValidation:
         self.manifest = json.loads(self.path.read_text())
         if self.manifest['bank_digest'] != bank.digest:
             raise ValueError('Fixed validation corpus identity changed')
+        if self.manifest.get('calendar_shift') != bank.calendar_shift_identity:
+            raise ValueError('Fixed validation calendar_shift identity changed')
         self.digest = sha256_file(self.path)
         self.L, self.H = self.manifest['lookback'], self.manifest['horizon']
         self.refs = self.manifest['episodes']
@@ -588,6 +614,8 @@ class FixedValidation:
                     'noise_mode': 'fixed', 'episodes': refs, 'family_counts': allocation,
                     'weighting': 'equal episode/H/channel weights; family metrics separate',
                     'immutable_distribution_across_curriculum': True}
+        if bank.calendar_shift_identity is not None:
+            manifest['calendar_shift'] = copy.deepcopy(bank.calendar_shift_identity)
         path = Path(path)
         if path.exists():
             if json.loads(path.read_text()) != manifest:

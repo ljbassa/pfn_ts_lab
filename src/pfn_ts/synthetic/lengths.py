@@ -70,20 +70,32 @@ class LengthMixtureSampler:
 
     Every length owns an exhaustive source-window/noise cursor. A cycle may span
     optimizer updates, so arbitrary gradient accumulation counts are supported.
-    Optional channel mixtures are balanced independently within every length.
+    Optional channel mixtures are balanced independently within every length by
+    default. balanced_cartesian instead pairs equally many lengths/channel counts
+    so each cycle visits every length and width, and N cycles cover all N*N pairs.
     """
     FORMAT = 'pfn-ts-length-mixture-sampler-v1'
+    BALANCED_FORMAT = 'pfn-ts-length-mixture-sampler-v2'
 
     def __init__(self, bank, pairs, stride=None, seed=0, independent_first_updates=None,
-                 *, channel_mix=None):
+                 *, channel_mix=None, shape_schedule='independent'):
         self.bank, self.pairs = bank, _pairs(pairs)
         self.channel_mix = list(channel_mix or [])
+        if shape_schedule not in ('independent', 'balanced_cartesian'):
+            raise ValueError('shape_schedule must be independent or balanced_cartesian')
+        self.shape_schedule = shape_schedule
+        self.balanced = shape_schedule == 'balanced_cartesian'
+        if self.balanced and (len(self.channel_mix) != len(self.pairs) or len(self.pairs) < 2
+                              or len({pair[0] for pair in self.pairs}) != len(self.pairs)):
+            raise ValueError('balanced_cartesian requires equally many distinct context lengths and channel counts')
         factory = ExhaustiveSampler
         kwargs = {}
         if self.channel_mix:
             from .mixed import MixedChannelSampler
             factory = MixedChannelSampler
             kwargs['channel_mix'] = self.channel_mix
+            if self.balanced:
+                kwargs['externally_scheduled'] = True
         self.samplers = {_key(pair): factory(bank, *pair, stride, _pair_seed(seed, pair),
                                              independent_first_updates, **kwargs)
                          for pair in self.pairs}
@@ -97,6 +109,9 @@ class LengthMixtureSampler:
             for family in FAMILIES}
         self.rng = np.random.default_rng(np.random.SeedSequence([int(seed), 0x4C454E]))
         self.order, self.cursor, self.cycles = [], 0, 0
+        self.channel_order = []
+        self.block_lengths, self.block_channels, self.block_offsets = [], [], []
+        self.block_cursor, self.supercycles = 0, 0
         self.batch_counts = {_key(pair): 0 for pair in self.pairs}
         self.episode_counts = dict(self.batch_counts)
         self.last_refs = []
@@ -106,21 +121,40 @@ class LengthMixtureSampler:
         if not math.isfinite(noise) or noise < 0:
             raise ValueError('Noise must be finite/nonnegative')
         if self.cursor == len(self.order):
-            self.order = self.rng.permutation(len(self.pairs)).tolist()
+            if self.balanced:
+                # A Latin square gives every L and C once per cycle, and every
+                # (L,C) exactly once per N-cycle supercycle. Random permutations
+                # change lengths, channels, offsets, and microbatch order without
+                # consuming any source-window/noise/subset RNG.
+                count = len(self.pairs)
+                if self.block_cursor == len(self.block_offsets):
+                    self.block_lengths = self.rng.permutation(count).tolist()
+                    self.block_channels = self.rng.permutation(self.channel_mix).tolist()
+                    self.block_offsets = self.rng.permutation(count).tolist()
+                    self.block_cursor = 0
+                    self.supercycles += 1
+                offset = self.block_offsets[self.block_cursor]
+                self.block_cursor += 1
+                rows = self.rng.permutation(count).tolist()
+                self.order = [self.block_lengths[row] for row in rows]
+                self.channel_order = [self.block_channels[(row + offset) % count] for row in rows]
+            else:
+                self.order = self.rng.permutation(len(self.pairs)).tolist()
             self.cursor = 0
             self.cycles += 1
         pair = self.pairs[self.order[self.cursor]]
+        options = {'channels': self.channel_order[self.cursor]} if self.balanced else {}
         self.cursor += 1
         key = _key(pair)
         sampler = self.samplers[key]
-        batch = sampler.batch(batch_size, global_update, noise)
+        batch = sampler.batch(batch_size, global_update, noise, **options)
         self.last_refs = [dict(ref, lookback=pair[0], horizon=pair[1]) for ref in sampler.last_refs]
         self.batch_counts[key] += 1
         self.episode_counts[key] += batch_size
         return batch
 
     def state_dict(self):
-        return dict(format=self.FORMAT, bank_digest=self.bank.digest,
+        state = dict(format=self.BALANCED_FORMAT if self.balanced else self.FORMAT, bank_digest=self.bank.digest,
                     length_pairs=[list(pair) for pair in self.pairs], channel_mix=self.channel_mix.copy(),
                     rng=deepcopy(self.rng.bit_generator.state), order=list(self.order),
                     cursor=self.cursor, cycles=self.cycles,
@@ -128,17 +162,49 @@ class LengthMixtureSampler:
                     samplers={key: sampler.state_dict() for key, sampler in self.samplers.items()},
                     sampler_last_refs={key: deepcopy(sampler.last_refs) for key, sampler in self.samplers.items()},
                     last_refs=deepcopy(self.last_refs))
+        if self.balanced:
+            state.update(shape_schedule=self.shape_schedule, channel_order=list(self.channel_order),
+                         block_lengths=list(self.block_lengths), block_channels=list(self.block_channels),
+                         block_offsets=list(self.block_offsets), block_cursor=self.block_cursor,
+                         supercycles=self.supercycles)
+        return state
 
     def load_state_dict(self, state):
-        if (state.get('format') != self.FORMAT or state.get('bank_digest') != self.bank.digest
+        expected_format = self.BALANCED_FORMAT if self.balanced else self.FORMAT
+        if (state.get('format') != expected_format or state.get('bank_digest') != self.bank.digest
                 or state.get('length_pairs') != [list(pair) for pair in self.pairs]
-                or state.get('channel_mix') != self.channel_mix):
-            raise ValueError('Length sampler resume changed length_pairs, channel_mix, or corpus')
+                or state.get('channel_mix') != self.channel_mix
+                or state.get('shape_schedule', 'independent') != self.shape_schedule):
+            raise ValueError('Length sampler resume changed length_pairs, channel_mix, shape_schedule, or corpus')
         order, cursor = state['order'], state['cursor']
         if ((order and sorted(order) != list(range(len(self.pairs))))
                 or isinstance(cursor, bool) or not isinstance(cursor, int)
                 or not 0 <= cursor <= len(order)):
             raise ValueError('Invalid length schedule state')
+        if self.balanced:
+            count = len(self.pairs)
+            channel_order = state['channel_order']
+            block_cursor = state['block_cursor']
+            block_lengths, block_channels, block_offsets = (
+                state[key] for key in ('block_lengths', 'block_channels', 'block_offsets'))
+            initial = not order
+            if initial:
+                valid = not any((channel_order, block_lengths, block_channels, block_offsets,
+                                 block_cursor, state['supercycles'], state['cycles']))
+            else:
+                valid = (sorted(channel_order) == sorted(self.channel_mix)
+                         and sorted(block_lengths) == list(range(count))
+                         and sorted(block_channels) == sorted(self.channel_mix)
+                         and sorted(block_offsets) == list(range(count))
+                         and type(block_cursor) is int and 1 <= block_cursor <= count
+                         and type(state['supercycles']) is int and state['supercycles'] >= 1
+                         and state['cycles'] == (state['supercycles'] - 1) * count + block_cursor)
+                if valid:
+                    offset = block_offsets[block_cursor - 1]
+                    valid = channel_order == [block_channels[(block_lengths.index(i) + offset) % count]
+                                              for i in order]
+            if not valid:
+                raise ValueError('Invalid balanced length/channel schedule state')
         for key, sampler in self.samplers.items():
             sampler.load_state_dict(state['samplers'][key])
             sampler.last_refs = deepcopy(state['sampler_last_refs'][key])
@@ -147,6 +213,11 @@ class LengthMixtureSampler:
         self.batch_counts = deepcopy(state['batch_counts'])
         self.episode_counts = deepcopy(state['episode_counts'])
         self.last_refs = deepcopy(state['last_refs'])
+        if self.balanced:
+            self.channel_order = list(state['channel_order'])
+            self.block_lengths, self.block_channels, self.block_offsets = (
+                list(state[key]) for key in ('block_lengths', 'block_channels', 'block_offsets'))
+            self.block_cursor, self.supercycles = state['block_cursor'], state['supercycles']
 
     def exposure_report(self):
         reports = {key: sampler.exposure_report() for key, sampler in self.samplers.items()}
@@ -195,6 +266,13 @@ class LengthMixtureSampler:
                           episodes_per_channel_count={str(c): sum(
                               entry['episodes_per_channel_count'][str(c)] for entry in reports.values())
                               for c in self.channel_mix})
+            if self.balanced:
+                report.update(shape_schedule=self.shape_schedule,
+                              length_channel_sampling='each cycle contains every L and C once; '
+                                                      'each supercycle contains every (L,C) once',
+                              shape_supercycles=self.supercycles,
+                              microbatches_per_length_channel_count={key: deepcopy(
+                                  entry['microbatches_per_channel_count']) for key, entry in reports.items()})
         else:
             report['all_targets_per_episode'] = self.bank.channels
         return report
@@ -237,7 +315,8 @@ class LengthFixedValidation:
         self.manifest = json.loads(self.path.read_text())
         manifest = self.manifest
         if (manifest.get('format') != self.FORMAT or manifest['bank_digest'] != bank.digest
-                or manifest['source_channels'] != bank.channels):
+                or manifest['source_channels'] != bank.channels
+                or manifest.get('calendar_shift') != getattr(bank, 'calendar_shift_identity', None)):
             raise ValueError('Length fixed validation corpus identity/schema changed')
         if bank.manifest['purpose'] != 'validation':
             raise ValueError('Length fixed validation requires validation corpus')
@@ -311,6 +390,8 @@ class LengthFixedValidation:
                         weighting='equal length/channel groups; equal episodes within each group',
                         paired_base_windows_across_channel_counts=bool(mix),
                         immutable_distribution_across_curriculum=True)
+        if getattr(bank, 'calendar_shift_identity', None) is not None:
+            manifest['calendar_shift'] = deepcopy(bank.calendar_shift_identity)
         path = Path(path)
         if path.exists():
             if json.loads(path.read_text()) != manifest:

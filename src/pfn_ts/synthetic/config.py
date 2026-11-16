@@ -57,8 +57,11 @@ def _config_defaults(config):
     data.setdefault('channel_mix', [])
     data.setdefault('length_mode', 'fixed')
     data.setdefault('length_pairs', [])
+    data.setdefault('shape_schedule', 'independent')
     data.setdefault('calendar_start', DEFAULT_CALENDAR_START)
     data.setdefault('calendar_timezone', None)
+    from .calendar_shift import validate_calendar_shift
+    data['calendar_shift'] = validate_calendar_shift(data.get('calendar_shift'))
     config.setdefault('policy', {}).setdefault('feature_mode', 'trainable')
     backbone = config.setdefault('backbone', {})
     for key, value in dict(mlp_hidden_dims=[64, 64], mlp_dropout=0.0,
@@ -116,6 +119,13 @@ def validate_config(config):
             raise ValueError(f'data.{key} must be a positive integer')
     length_pairs = resolve_length_pairs(d)
     variable_lengths = d.get('length_mode', 'fixed') != 'fixed'
+    schedule = d.get('shape_schedule', 'independent')
+    if schedule not in ('independent', 'balanced_cartesian'):
+        raise ValueError('data.shape_schedule must be independent or balanced_cartesian')
+    from .calendar_shift import validate_calendar_shift
+    calendar_shift = validate_calendar_shift(d.get('calendar_shift'))
+    if calendar_shift['enabled'] and config['module'].get('time_feature_mode') != 'continuous_calendar14':
+        raise ValueError('Calendar shifting requires continuous_calendar14 time features')
     if any(key in d for key in ['csv_path', 'columns', 'train_end', 'val_end', 'test_end']):
         raise ValueError('Synthetic training and real evaluation schemas must remain separate')
     policy = config['policy']
@@ -165,10 +175,14 @@ def validate_config(config):
         if (len(channel_mix) < 2 or any(type(c) is not int or not 1 <= c <= d['channels'] for c in channel_mix)
                 or len(set(channel_mix)) != len(channel_mix)):
             raise ValueError('channel_mix requires distinct positive channel counts within the source corpus')
-        if profile not in ('mixed_channels', 'debug_smoke'):
+        if profile not in ('mixed_channels', 'mixed_channels40', 'debug_smoke'):
             raise ValueError('Channel subsets require the explicit mixed_channels profile')
         if t['grad_accum_steps'] % len(channel_mix):
             raise ValueError('Mixed training requires grad_accum_steps to be a multiple of len(channel_mix)')
+    if schedule == 'balanced_cartesian':
+        if (not variable_lengths or len(length_pairs) != len(channel_mix) or len(channel_mix) < 2
+                or len({L for L, _ in length_pairs}) != len(length_pairs)):
+            raise ValueError('balanced_cartesian requires equally many distinct context lengths and channel counts')
     full_profiles = {f'full{channels}': channels for channels in (20, 40, 80, 160)}
     if profile in full_profiles:
         channels = full_profiles[profile]
@@ -182,10 +196,11 @@ def validate_config(config):
             raise ValueError(f'Full profile requires p=4; d_psi=9 for relative, '
                              f'19 for running_calendar or 14 for continuous_calendar14 '
                              f'(P_train={time_dim + 4 * channels})')
-    elif profile == 'mixed_channels':
-        if (not channel_mix or d['channels'] != 160 or
+    elif profile in ('mixed_channels', 'mixed_channels40'):
+        source_channels = 40 if profile == 'mixed_channels40' else 160
+        if (not channel_mix or d['channels'] != source_channels or
                 (not variable_lengths and (d['lookback'], d['horizon']) != (96, 96))):
-            raise ValueError('mixed_channels requires a C160 source and explicit channel_mix; '
+            raise ValueError(f'{profile} requires a C{source_channels} source and explicit channel_mix; '
                              'L=96/H=96 unless an explicit nonfixed data.length_mode is selected')
         if (config['module']['features_per_variable'] != 4 or
                 (config['module'].get('time_feature_mode','relative') == 'relative' and

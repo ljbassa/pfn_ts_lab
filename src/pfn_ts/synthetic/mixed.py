@@ -51,13 +51,18 @@ class MixedChannelSampler:
     The schedule advances once per microbatch, not once per optimizer update.
     Use accumulation steps divisible by len(channel_mix) for an equal number of
     microbatches at each channel count within every optimizer update.
+    An explicit external schedule lets LengthMixtureSampler coordinate widths
+    across lengths; the underlying source cursor and random subsets remain local.
     """
     FORMAT = 'pfn-ts-mixed-channel-sampler-v1'
 
     def __init__(self, bank, L, H, stride=None, seed=0, independent_first_updates=None,
-                 *, channel_mix):
+                 *, channel_mix, externally_scheduled=False):
         self.bank, self.L, self.H = bank, int(L), int(H)
         self.channel_mix = _channel_mix(channel_mix, bank.channels)
+        if not isinstance(externally_scheduled, bool):
+            raise ValueError('externally_scheduled must be boolean')
+        self.externally_scheduled = externally_scheduled
         self.base = ExhaustiveSampler(bank, L, H, stride, seed, independent_first_updates)
         self.inventory = self.base.inventory
         # Independent from source-window and fixed-noise RNG, and from global RNG.
@@ -72,16 +77,22 @@ class MixedChannelSampler:
             bank.manifest['families']['independent']['original_rows'], dtype=np.bool_)
         self.last_refs = []
 
-    def batch(self, batch_size=1, global_update=0, noise=0.1):
+    def batch(self, batch_size=1, global_update=0, noise=0.1, *, channels=None):
         _positive_integer(batch_size, 'batch_size')
         if not math.isfinite(noise) or noise < 0:
             raise ValueError('Noise must be finite/nonnegative')
-        if self.cursor == len(self.order):
-            self.order = self.rng.permutation(self.channel_mix).tolist()
-            self.cursor = 0
-            self.cycles += 1
-        channels = self.order[self.cursor]
-        self.cursor += 1
+        if self.externally_scheduled:
+            if type(channels) is not int or channels not in self.channel_mix:
+                raise ValueError('External channel schedule must select a configured channel count')
+        else:
+            if channels is not None:
+                raise ValueError('Explicit channels require an external channel schedule')
+            if self.cursor == len(self.order):
+                self.order = self.rng.permutation(self.channel_mix).tolist()
+                self.cursor = 0
+                self.cycles += 1
+            channels = self.order[self.cursor]
+            self.cursor += 1
         # Existing bank materialization is bounded to the selected cropped batch;
         # nothing copies or changes the full source corpus.
         full = self.base.batch(batch_size, global_update, noise)
@@ -101,23 +112,29 @@ class MixedChannelSampler:
         return result
 
     def state_dict(self):
-        return dict(format=self.FORMAT, channel_mix=list(self.channel_mix),
+        state = dict(format=self.FORMAT, channel_mix=list(self.channel_mix),
                     source_channels=self.bank.channels, base=self.base.state_dict(),
                     rng=deepcopy(self.rng.bit_generator.state), order=list(self.order),
                     cursor=self.cursor, cycles=self.cycles,
                     batch_counts=deepcopy(self.batch_counts), episode_counts=deepcopy(self.episode_counts),
                     target_tasks=deepcopy(self.target_tasks), last_refs=deepcopy(self.last_refs),
                     independent_rows_seen=torch.from_numpy(self.independent_rows_seen.copy()))
+        if self.externally_scheduled:
+            state['externally_scheduled'] = True
+        return state
 
     def load_state_dict(self, state):
         if (state.get('format') != self.FORMAT or state.get('channel_mix') != self.channel_mix
-                or state.get('source_channels') != self.bank.channels):
+                or state.get('source_channels') != self.bank.channels
+                or state.get('externally_scheduled', False) != self.externally_scheduled):
             raise ValueError('Mixed sampler resume changed channel_mix or source schema')
         order, cursor = state['order'], state['cursor']
         if ((order and sorted(order) != sorted(self.channel_mix))
                 or isinstance(cursor, bool) or not isinstance(cursor, int)
                 or not 0 <= cursor <= len(order)):
             raise ValueError('Invalid mixed channel schedule state')
+        if self.externally_scheduled and (order or cursor or state['cycles']):
+            raise ValueError('External channel schedule cannot contain an internal schedule cursor')
         seen = np.asarray(state['independent_rows_seen'], dtype=np.bool_)
         if seen.shape != self.independent_rows_seen.shape:
             raise ValueError('Mixed sampler independent row inventory changed')
@@ -150,6 +167,8 @@ class MixedChannelSampler:
                       total_target_tasks=sum(self.target_tasks.values()),
                       total_target_values=self.H * sum(self.target_tasks.values()),
                       channel_cycle=self.cycles, channel_cycle_cursor=self.cursor)
+        if self.externally_scheduled:
+            report['channel_sampling'] = 'external balanced length/channel schedule; random per-episode subsets'
         return report
 
 
@@ -167,7 +186,8 @@ class MixedFixedValidation:
         self.manifest = json.loads(self.path.read_text())
         manifest = self.manifest
         if (manifest.get('format') != self.FORMAT or manifest['bank_digest'] != bank.digest
-                or manifest['source_channels'] != bank.channels):
+                or manifest['source_channels'] != bank.channels
+                or manifest.get('calendar_shift') != getattr(bank, 'calendar_shift_identity', None)):
             raise ValueError('Mixed fixed validation corpus identity/schema changed')
         if bank.manifest['purpose'] != 'validation':
             raise ValueError('Mixed fixed validation requires validation corpus')
@@ -235,6 +255,8 @@ class MixedFixedValidation:
                         paired_base_windows_across_channel_counts=True,
                         weighting='equal channel-count weights, then equal episode weights; normalized MSE within each episode',
                         immutable_distribution_across_curriculum=True)
+        if getattr(bank, 'calendar_shift_identity', None) is not None:
+            manifest['calendar_shift'] = deepcopy(bank.calendar_shift_identity)
         path = Path(path)
         if path.exists():
             if json.loads(path.read_text()) != manifest:

@@ -27,7 +27,10 @@ def main():
     s.add_argument('--patience',type=int,default=0,help='0=fixed update budget; positive=early stopping checks')
     s.add_argument('--train-fraction',type=float,default=1.0,help='Available chronological prefix of each SOURCE train split')
     s.add_argument('--lookback',type=int,default=96);s.add_argument('--horizon',type=int,default=96)
-    s.add_argument('--set',action='append',default=[]);s.add_argument('--resume')
+    s.add_argument('--set',action='append',default=[])
+    start=s.add_mutually_exclusive_group()
+    start.add_argument('--resume',help='Continue this ETT run with its optimizer and RNG state')
+    start.add_argument('--init-from',help='Initialize a new ETT run from synthetic-only weights; reset optimizer and step')
     s=sub.add_parser('evaluate')
     s.add_argument('--checkpoint',required=True);s.add_argument('--datasets',nargs='+',choices=SPECS,required=True)
     s.add_argument('--variants',nargs='+',choices=['B0','B1','B2'],default=['B0','B1','B2'])
@@ -58,6 +61,6 @@ def main():
     opts=dict(sources=a.sources,select_on=a.select_on,exclude_station=a.exclude_station,
               data_root=a.data_root,updates=a.updates,val_every=a.val_every,val_origins=a.val_origins,
               patience=a.patience,train_fraction=a.train_fraction)
-    print(train(cfg,opts,resume=a.resume))
+    print(train(cfg,opts,resume=a.resume,init_from=a.init_from))
 
 if __name__=='__main__':main()

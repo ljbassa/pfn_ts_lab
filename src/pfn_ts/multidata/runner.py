@@ -93,8 +93,10 @@ def _choose_source(step, names, seed):
     return names[int(torch.randperm(n,generator=g)[position])]
 
 
-def train(cfg, options, resume=None):
+def train(cfg, options, resume=None, init_from=None):
     cfg=deepcopy(cfg);o=deepcopy(options)
+    if resume is not None and init_from is not None:
+        raise ValueError('--resume and --init-from are mutually exclusive')
     names=list(o['sources'])
     if not names or len(set(names)) != len(names): raise ValueError('sources must be unique and nonempty')
     if cfg['policy']['mode']!='frozen':
@@ -144,7 +146,6 @@ def train(cfg, options, resume=None):
                   limitations=['ETTh1/ETTm1 share a station; ETTh2/ETTm2 share a station.',
                                'Temporal-prefix fractions change season coverage as well as data amount.',
                                'More overlapping windows are not independent samples.'])
-    atomic_json(run/'protocol.json',protocol)
     audits={n:audit_indices(t) for n,t in tables.items()}
     for n in names:
         audits[n]['optimization_prefix_end']=pools[n][3]
@@ -152,6 +153,11 @@ def train(cfg, options, resume=None):
         audits[n]['loss_std_from_allowed_prefix']=pools[n][2].tolist()
     atomic_json(run/'split_audit.json',audits)
     model=TemporalPFN(cfg).to(device)
+    initialization = deepcopy(saved.get('initialization')) if saved else None
+    if init_from is not None:
+        initialization = checkpoints.initialize_from_synthetic(model, init_from)
+    protocol['initialization'] = deepcopy(initialization)
+    atomic_json(run/'protocol.json',protocol)
     atomic_json(run/'backbone.json',model.backbone.identity())
     optimizer=torch.optim.AdamW(model.optimizer_groups(),weight_decay=cfg['training']['weight_decay'])
     if saved:
@@ -181,7 +187,8 @@ def train(cfg, options, resume=None):
     def checkpoint(name,phase='trained'):
         checkpoints.save(run/name,model,cfg,tables,o,step=step,best=best,bad_checks=bad,
                          optimizer=optimizer,phase=phase,best_step=best_step,
-                         coverage={n:sorted(v) for n,v in coverage.items()})
+                         coverage={n:sorted(v) for n,v in coverage.items()},
+                         initialization=initialization)
 
     if not saved:
         if cfg['training']['require_preflight']:
@@ -232,6 +239,7 @@ def train(cfg, options, resume=None):
                 available_origins={n:len(pools[n][1]) for n in names},
                 best_step=selected['step'],best_phase=selected['phase'],best_val_mse=selected['best_metric'],
                 source_names=names,selection_datasets=list(selection),frozen_state_unchanged=True,
+                initialization=deepcopy(initialization),
                 matched_update_budget=step==o['updates'],test_evaluated=False,
                 debug_only=model.backbone.debug_only))
     return run
