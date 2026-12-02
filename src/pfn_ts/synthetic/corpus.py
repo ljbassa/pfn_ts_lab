@@ -51,6 +51,28 @@ def _stride(stride, family):
     return int(value)
 
 
+def bank_families(bank):
+    """Legacy banks keep their exact family order; opt-in banks name their own."""
+    return tuple(getattr(bank, 'families', FAMILIES))
+
+
+def validation_allocation(counts, num_episodes):
+    if num_episodes < len(counts) or num_episodes > sum(counts.values()):
+        raise ValueError('Validation subset must cover all corpus families and fit corpus')
+    if tuple(counts) == FAMILIES:
+        # Preserve legacy rounding, quotas and RNG consumption exactly.
+        nind = min(counts['independent'], max(1, min(num_episodes - 1,
+            round(num_episodes * counts['independent'] / sum(counts.values())))))
+        allocation = {'independent': nind, 'correlated': num_episodes - nind}
+        if allocation['correlated'] > counts['correlated']:
+            allocation['correlated'] = counts['correlated']
+            allocation['independent'] = num_episodes - counts['correlated']
+        return allocation
+    if len(counts) == 1:
+        return {next(iter(counts)): num_episodes}
+    raise ValueError('Unsupported nonlegacy family allocation')
+
+
 def _target_rows(path, batch_size=8):
     """Bounded record batches; IPC stream and IPC file Arrow both supported."""
     import pyarrow as pa
@@ -544,20 +566,25 @@ class ExhaustiveSampler:
     """
     def __init__(self, bank, L, H, stride=None, seed=0, independent_first_updates=None):
         self.bank, self.L, self.H = bank, int(L), int(H)
+        self.families = bank_families(bank)
         self.stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
         self.inventory = bank.inventory(L, H, self.stride)
-        self.counts = {f: self.inventory[f]['valid_windows'] for f in FAMILIES}
+        self.counts = {f: self.inventory[f]['valid_windows'] for f in self.families}
         if independent_first_updates is not None and int(independent_first_updates) < 0:
             raise ValueError('Independent-first update budget must be >=0 or None')
         self.independent_first_updates = independent_first_updates
         self.rng = np.random.default_rng(int(seed))
         self.cursor = 0; self.epoch = 0; self.phase = None; self.order = None
         self._order_rng_state = None
-        self.visited = {f: np.zeros(self.counts[f], dtype=np.bool_) for f in FAMILIES}
-        self.exposures = {f: 0 for f in FAMILIES}
+        self.visited = {f: np.zeros(self.counts[f], dtype=np.bool_) for f in self.families}
+        self.exposures = {f: 0 for f in self.families}
         self.last_refs = []
 
     def _mode(self, update):
+        if self.families != FAMILIES:
+            if self.independent_first_updates not in (None, 0):
+                raise ValueError('Independent curriculum requires the legacy independent family')
+            return 'combined'
         if self.independent_first_updates is None:
             return 'official'
         if update < self.independent_first_updates:
@@ -587,8 +614,10 @@ class ExhaustiveSampler:
                     self.epoch += 1
                 self._new_order(phase)
             index = int(self.order[self.cursor]); self.cursor += 1
-            family = 'independent' if index < self.counts['independent'] else 'correlated'
-            index = index if family == 'independent' else index - self.counts['independent']
+            for family in self.families:
+                if index < self.counts[family]:
+                    break
+                index -= self.counts[family]
             windows = self.inventory[family]['windows_per_trajectory']
             ref = {'family': family, 'trajectory': index // windows,
                    'start': (index % windows) * _stride(self.stride, family),
@@ -625,12 +654,12 @@ class ExhaustiveSampler:
             self._new_order(self.phase)
             self.cursor = state['cursor']
         self.rng.bit_generator.state = copy.deepcopy(state['rng'])
-        self.visited = {f: np.asarray(state['visited'][f], dtype=np.bool_).copy() for f in FAMILIES}
+        self.visited = {f: np.asarray(state['visited'][f], dtype=np.bool_).copy() for f in self.families}
         self.exposures = dict(state['exposures'])
 
     def exposure_report(self):
         families = {}
-        for f in FAMILIES:
+        for f in self.families:
             unique = int(self.visited[f].sum())
             windows = self.inventory[f]['windows_per_trajectory']
             trajectories = int(self.visited[f].reshape(-1, windows).any(1).sum())
@@ -673,17 +702,12 @@ class FixedValidation:
             raise ValueError('Fixed validation requires validation corpus')
         stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
         inv = bank.inventory(L, H, stride)
-        counts = {f: inv[f]['valid_windows'] for f in FAMILIES}
-        if num_episodes < len(FAMILIES) or num_episodes > sum(counts.values()):
-            raise ValueError('Validation subset must cover both families and fit corpus')
+        families = bank_families(bank)
+        counts = {f: inv[f]['valid_windows'] for f in families}
+        allocation = validation_allocation(counts, num_episodes)
         rng = np.random.default_rng(int(seed))
         refs = []
-        # Proportional stable mixture, with >=1 episode from every family.
-        nind = min(counts['independent'], max(1, min(num_episodes - 1, round(num_episodes * counts['independent'] / sum(counts.values())))))
-        allocation = {'independent': nind, 'correlated': num_episodes - nind}
-        if allocation['correlated'] > counts['correlated']:
-            allocation['correlated'] = counts['correlated']; allocation['independent'] = num_episodes - counts['correlated']
-        for f in FAMILIES:
+        for f in families:
             for index in rng.choice(counts[f], size=allocation[f], replace=False):
                 w = inv[f]['windows_per_trajectory']
                 refs.append({'family': f, 'trajectory': int(index) // w,

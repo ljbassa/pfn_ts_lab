@@ -52,6 +52,9 @@ def apply_overrides(config, overrides=()):
 def _config_defaults(config):
     """Fill overrideable defaults without consuming the legacy update alias."""
     config = deepcopy(config)
+    if 'prior' in config:
+        from .apollopfn_corpus import validate_prior_selection
+        config['prior'] = validate_prior_selection(config['prior'])
     if config.get('conditional_events') is not None:
         from .conditional_events import validate_conditional_config
         config['conditional_events'] = validate_conditional_config(config['conditional_events'])
@@ -117,6 +120,9 @@ def validate_config(config):
     if any(config.get(key) for key in ['parent', 'init_from', 'init-from']):
         raise ValueError('Pass checkpoint initialization through --init-from, not YAML parent/init_from')
     d, t, v = config['data'], config['training'], config['validation']
+    if 'prior' in config:
+        from .apollopfn_corpus import validate_compatibility
+        validate_compatibility(config)
     if 'training_target_projection' in config:
         from .conditional_mean_targets import validate_projection_compatibility
         validate_projection_compatibility(config)

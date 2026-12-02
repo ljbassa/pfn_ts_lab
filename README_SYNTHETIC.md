@@ -4,6 +4,10 @@
 
 The canonical `src/pfn_ts/synthetic/` package implements this synthetic training entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. By default it initializes the temporal encoder, channel interaction block, time-query cross-attention block and shared projection from the architecture configuration and seed, and loads the original pretrained tabular PFN manifest. Explicit `--init-from` supports selective weight transfer with matching module architecture and a new training policy; `--resume` retains exact same-run optimizer/sampler/RNG continuation. Source normalization statistics are never imported into model inputs. Real-trained parents require an explicit non-strict configuration and retain their exposure provenance.
 
+An independent [ApolloPFN-inspired prototype prior](docs/APOLLOPFN_PRIOR.md) is
+available through `prior.name: apollopfn_like`. It retains the existing calendar14
+model, context-only normalization and trainer; omitting `prior` preserves GP/LMC.
+
 ## Event priors and seasonal residuals
 
 The shared trainer supports separate opt-in event paths. The original corpus files

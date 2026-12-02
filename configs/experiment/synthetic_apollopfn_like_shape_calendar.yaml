@@ -1,0 +1,45 @@
+# Fresh frontend + frozen original LimiX; no --init-from for this experiment.
+# This selects the supplied unofficial prototype, not an official ApolloPFN recipe.
+includes:
+  - synthetic_continuous14_shape_calendar.yaml
+architecture_search_disclosure: >-
+  Earlier ETT experiments informed the inherited architecture. This run uses
+  only ApolloPFN-inspired prototype synthetic gradients and synthetic selection;
+  no official ApolloPFN model or unpublished author recipe is claimed.
+prior:
+  name: apollopfn_like
+  profile: prototype_compat_v1
+  length: 1024
+  channels: 40
+  nodes: 80
+  rho: 0.25
+  state_dim: 6
+  noise_std: 0.05
+  base_seed: 20261202
+  # Explicit wrapper inventory sizes, not official ApolloPFN dataset counts.
+  train_num_series: 35000
+  validation_num_series: 756
+  cache_size: 2
+data:
+  train_corpus: apollopfn_like/train
+  validation_corpus: apollopfn_like/validation
+  crop_stride: 8
+  independent_first_updates: 0
+  noise: 0.1
+  time_step_hours: 1.0
+run:
+  seed: 20261116
+  device: cuda:0
+  # Logical devices after CUDA_VISIBLE_DEVICES=4,5,7 (one experiment).
+  target_devices: [cuda:0, cuda:1, cuda:2]
+  output_dir: runs/synthetic/apollopfn_like_shape_calendar_seed20261116
+policy:
+  mode: frozen
+  feature_mode: trainable
+training:
+  max_updates: 50000
+  loss_name: normalized_mse
+validation:
+  mode: synthetic
+  selection_source: synthetic
+  metric: context_normalized_mse

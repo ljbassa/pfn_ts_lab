@@ -8,7 +8,7 @@ import math
 
 import numpy as np
 
-from .corpus import ExhaustiveSampler, FAMILIES, _stride
+from .corpus import ExhaustiveSampler, FAMILIES, _stride, bank_families, validation_allocation
 from ..engine.repro import atomic_json, sha256_file
 
 
@@ -80,6 +80,7 @@ class LengthMixtureSampler:
     def __init__(self, bank, pairs, stride=None, seed=0, independent_first_updates=None,
                  *, channel_mix=None, shape_schedule='independent'):
         self.bank, self.pairs = bank, _pairs(pairs)
+        self.families = bank_families(bank)
         self.channel_mix = list(channel_mix or [])
         if shape_schedule not in ('independent', 'balanced_cartesian'):
             raise ValueError('shape_schedule must be independent or balanced_cartesian')
@@ -106,7 +107,7 @@ class LengthMixtureSampler:
                          valid_windows=sum(s.inventory[family]['valid_windows']
                                            for s in self.samplers.values()),
                          crop_stride=next(iter(self.samplers.values())).inventory[family]['crop_stride'])
-            for family in FAMILIES}
+            for family in self.families}
         self.rng = np.random.default_rng(np.random.SeedSequence([int(seed), 0x4C454E]))
         self.order, self.cursor, self.cycles = [], 0, 0
         self.channel_order = []
@@ -222,7 +223,7 @@ class LengthMixtureSampler:
     def exposure_report(self):
         reports = {key: sampler.exposure_report() for key, sampler in self.samplers.items()}
         families = {}
-        for family in FAMILIES:
+        for family in self.families:
             entries = [report['families'][family] for report in reports.values()]
             trajectory_seen = np.zeros(self.bank.family_inventory[family]['trajectories'], dtype=np.bool_)
             rows_seen = np.zeros(self.bank.manifest['families'][family]['original_rows'], dtype=np.bool_)
@@ -281,18 +282,12 @@ class LengthMixtureSampler:
 def _validation_refs(bank, pair, num_episodes, seed, stride):
     """The same proportional family allocation as ordinary FixedValidation."""
     inventory = bank.inventory(*pair, stride)
-    counts = {family: inventory[family]['valid_windows'] for family in FAMILIES}
-    if num_episodes < len(FAMILIES) or num_episodes > sum(counts.values()):
-        raise ValueError(f'Validation subset for {_key(pair)} must cover both families and fit corpus')
+    families = bank_families(bank)
+    counts = {family: inventory[family]['valid_windows'] for family in families}
+    allocation = validation_allocation(counts, num_episodes)
     rng = np.random.default_rng(seed)
-    independent = min(counts['independent'], max(1, min(num_episodes - 1,
-        round(num_episodes * counts['independent'] / sum(counts.values())))))
-    allocation = {'independent': independent, 'correlated': num_episodes - independent}
-    if allocation['correlated'] > counts['correlated']:
-        allocation['correlated'] = counts['correlated']
-        allocation['independent'] = num_episodes - counts['correlated']
     refs = []
-    for family in FAMILIES:
+    for family in families:
         for index in rng.choice(counts[family], size=allocation[family], replace=False):
             windows = inventory[family]['windows_per_trajectory']
             refs.append(dict(family=family, trajectory=int(index) // windows,
@@ -341,7 +336,7 @@ class LengthFixedValidation:
                     raise ValueError('Length fixed validation must pair channel episodes')
                 for ref in refs:
                     family = ref['family']
-                    if (family not in FAMILIES or not 0 <= ref['trajectory'] < bank.family_inventory[family]['trajectories']
+                    if (family not in bank_families(bank) or not 0 <= ref['trajectory'] < bank.family_inventory[family]['trajectories']
                             or not 0 <= ref['start'] <= bank.length - sum(pair)
                             or ref['start'] % _stride(manifest['stride'], family)):
                         raise ValueError('Invalid length fixed validation source window')
@@ -386,7 +381,7 @@ class LengthFixedValidation:
                         episodes_per_length_channel_count=num_episodes,
                         episodes_per_length_pair={_key(pair): num_episodes * len(mix or [bank.channels])
                                                   for pair in pairs},
-                        family_counts={family: sum(ref['family'] == family for ref in refs) for family in FAMILIES},
+                        family_counts={family: sum(ref['family'] == family for ref in refs) for family in bank_families(bank)},
                         weighting='equal length/channel groups; equal episodes within each group',
                         paired_base_windows_across_channel_counts=bool(mix),
                         immutable_distribution_across_curriculum=True)

@@ -14,7 +14,7 @@ import math
 import numpy as np
 import torch
 
-from .corpus import ExhaustiveSampler, FAMILIES, _stride
+from .corpus import ExhaustiveSampler, FAMILIES, _stride, bank_families, validation_allocation
 from ..data.episodes import EpisodeBatch, ForecastInputs
 from ..engine.repro import atomic_json, sha256_file
 
@@ -72,9 +72,9 @@ class MixedChannelSampler:
         self.cycles = 0
         self.batch_counts = {str(c): 0 for c in self.channel_mix}
         self.episode_counts = {str(c): 0 for c in self.channel_mix}
-        self.target_tasks = {family: 0 for family in FAMILIES}
+        self.target_tasks = {family: 0 for family in bank_families(bank)}
         self.independent_rows_seen = np.zeros(
-            bank.manifest['families']['independent']['original_rows'], dtype=np.bool_)
+            bank.manifest['families'].get('independent', {}).get('original_rows', 0), dtype=np.bool_)
         self.last_refs = []
 
     def batch(self, batch_size=1, global_update=0, noise=0.1, *, channels=None):
@@ -222,19 +222,12 @@ class MixedFixedValidation:
             raise ValueError('Noise must be finite/nonnegative')
         stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
         inventory = bank.inventory(L, H, stride)
-        counts = {family: inventory[family]['valid_windows'] for family in FAMILIES}
-        if num_episodes < len(FAMILIES) or num_episodes > sum(counts.values()):
-            raise ValueError('Validation subset per channel count must cover both families and fit corpus')
-        # Match FixedValidation's proportional, seeded source-window selection.
+        families = bank_families(bank)
+        counts = {family: inventory[family]['valid_windows'] for family in families}
+        allocation = validation_allocation(counts, num_episodes)
         rng = np.random.default_rng(int(seed))
-        independent = min(counts['independent'], max(1, min(num_episodes - 1,
-            round(num_episodes * counts['independent'] / sum(counts.values())))))
-        allocation = {'independent': independent, 'correlated': num_episodes - independent}
-        if allocation['correlated'] > counts['correlated']:
-            allocation['correlated'] = counts['correlated']
-            allocation['independent'] = num_episodes - counts['correlated']
         base_refs = []
-        for family in FAMILIES:
+        for family in families:
             for index in rng.choice(counts[family], size=allocation[family], replace=False):
                 windows = inventory[family]['windows_per_trajectory']
                 base_refs.append(dict(family=family, trajectory=int(index) // windows,

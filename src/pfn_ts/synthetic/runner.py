@@ -47,6 +47,7 @@ def _banks(cfg, run):
     cfg = normalize_config(cfg)
     allow_smoke = cfg.get('profile_name') == 'debug_smoke' and cfg.get('debug_smoke', False)
     d, v = cfg['data'], cfg['validation']
+    apollo = (cfg.get('prior') or {}).get('name') == 'apollopfn_like'
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
     time_mode = cfg['module'].get('time_feature_mode', 'relative')
     panel_options = v.get('event_panel') or {}
@@ -59,6 +60,9 @@ def _banks(cfg, run):
     calendar_enabled = bool(calendar_coherent.get('enabled', False))
     panel_v2_override = v.get('conditional_v2_panel')
     bank_type = CorpusBank
+    if apollo:
+        from .apollopfn_corpus import ApolloPFNCorpusBank
+        bank_type = ApolloPFNCorpusBank
     if conditional is not None:
         from .conditional_corpus import ConditionalCorpusBank
         bank_type = ConditionalCorpusBank
@@ -72,6 +76,9 @@ def _banks(cfg, run):
         from .calendar_coherent import CalendarCoherentCorpusBank
         bank_type = CalendarCoherentCorpusBank
     train_event_args = {'events': cfg.get('events')} if cfg.get('events') else {}
+    if apollo:
+        train_event_args = dict(prior=cfg['prior'], split='train',
+            diagnostics_path=run / 'prior_diagnostics' / 'train_systems.jsonl')
     if conditional is not None:
         train_event_args['conditional_events'] = conditional
     if narrow_enabled:
@@ -110,6 +117,9 @@ def _banks(cfg, run):
             panel_event_config = deepcopy(cfg.get('events') or {})
             panel_event_config.update(enabled=True, seed=int(panel_options.get('seed', 910101)))
         val_kwargs = {'events': panel_event_config} if panel_enabled else {}
+        if apollo:
+            val_kwargs = dict(prior=cfg['prior'], split='validation',
+                diagnostics_path=run / 'prior_diagnostics' / 'validation_systems.jsonl')
         if calendar_enabled:
             val_kwargs['calendar_coherent'] = calendar_coherent
         if conditional is not None:
@@ -135,7 +145,11 @@ def _banks(cfg, run):
                               calendar_start=calendar_start, time_feature_mode=time_mode,
                               calendar_shift=d.get('calendar_shift'),
                               **val_kwargs)
-        validate_disjoint(train_bank, val_bank)
+        if apollo:
+            from .apollopfn_corpus import validate_disjoint as validate_apollo_disjoint
+            validate_apollo_disjoint(train_bank, val_bank)
+        else:
+            validate_disjoint(train_bank, val_bank)
         if val_bank.channels != d['channels'] or val_bank.schema['step_hours'] != d['time_step_hours']:
             raise ValueError('Synthetic validation schema/time mapping must match the training profile')
         if val_bank.length < required_length:
@@ -171,6 +185,8 @@ def _banks(cfg, run):
                     fixed_validation_sha256=fixed.digest if fixed else None,
                     training_schema=dict(channels=d['channels'], lookback=d['lookback'],
                                          horizon=d['horizon'], time_step_hours=d['time_step_hours']))
+    if apollo:
+        identity['training_schema']['prior'] = deepcopy(train_bank.schema['prior'])
     if time_mode in ('running_calendar', 'continuous_calendar14'):
         identity['training_schema'].update(time_feature_mode=time_mode,
                                           time_feature_count=time_feature_dim(cfg['module']),
@@ -219,6 +235,12 @@ def _provenance(cfg, train_bank, val_bank):
                 lr_adaptation_metric=None,
                 timepfn_prior_used=True, complete_timepfn_training_reproduction=False,
                 debug_only=cfg.get('debug_smoke', False))
+    if (cfg.get('prior') or {}).get('name') == 'apollopfn_like':
+        provenance.update(timepfn_prior_used=False, apollopfn_like_prior=deepcopy(train_bank.manifest),
+            original_timepfn_corpus_files_unchanged=True,
+            original_timepfn_trajectories_used_for_this_run=False,
+            generator_metadata_given_to_model=False,
+            trajectory_diagnostics='prior_diagnostics/{train,validation}_{systems,episodes}.jsonl')
     if cfg['module'].get('time_feature_mode', 'relative') in ('running_calendar', 'continuous_calendar14'):
         provenance['synthetic_calendar'] = dict(
             calendar_start=cfg['data'].get('calendar_start', DEFAULT_CALENDAR_START),
