@@ -21,6 +21,7 @@ from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
 from ..data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
 from ..engine.repro import atomic_json, sha256_file
 from .calendar_shift import CalendarShift, validate_calendar_shift
+from .events import apply_events, event_episode_stats, keyed_rng, validate_event_config
 
 FORMAT = 'pfn-ts-official-corpus-v2'
 PINNED_COMMIT = 'e11d5c2982b0e49b87873cbddcb7712641861268'
@@ -261,10 +262,15 @@ def import_arrow(correlated_files, independent_files, out, *, origin,
 class CorpusBank:
     def __init__(self, root, verify=True, strict=True, allow_smoke=False, cache_shards=2,
                  calendar_start=DEFAULT_CALENDAR_START, time_feature_mode='continuous_calendar14',
-                 calendar_shift=None):
+                 calendar_shift=None, events=None):
         if time_feature_mode not in ('relative', 'running_calendar', 'continuous_calendar14'):
             raise ValueError('Unknown time feature mode')
         self.time_feature_mode = time_feature_mode
+        self.events = validate_event_config(events)
+        self.last_event_metadata = None
+        self.last_event_stats = None
+        self.last_event_records = []
+        self._event_stats = dict(episodes=0, families={}, counts={}, full_flat_channels=0, channels=0)
         self.calendar_shift = validate_calendar_shift(calendar_shift)
         if self.calendar_shift['enabled'] and time_feature_mode != 'continuous_calendar14':
             raise ValueError('Calendar shift requires continuous_calendar14 time features')
@@ -309,6 +315,8 @@ class CorpusBank:
         self.channels, self.length, self.step_hours = int(m['channels']), int(m['length']), float(m['step_hours'])
         if self.channels not in (20, 40, 80, 160) or self.length < 2 or not math.isfinite(self.step_hours) or self.step_hours <= 0:
             raise ValueError('Invalid corpus shape/time mapping')
+        if self.events['enabled'] and self.length <= self.events['prefix_steps']:
+            raise ValueError('Event trajectory length must exceed prefix_steps')
         self.calendar_start = calendar_start
         timeline = torch.arange(self.length, dtype=torch.float64) * self.step_hours
         self.time_features = (calendar_phases(pseudo_timestamps(timeline, calendar_start=calendar_start))
@@ -382,13 +390,50 @@ class CorpusBank:
             raise ValueError('Episode crop crosses trajectory boundary')
         if not math.isfinite(noise) or noise < 0:
             raise ValueError('Noise must be finite/nonnegative')
-        z = np.asarray(self.trajectory(ref['family'], int(ref['trajectory']))[start:start + L + H], np.float32).copy()
+        trajectory = self.trajectory(ref['family'], int(ref['trajectory']))
+        z = np.asarray(trajectory[start:start + L + H], np.float32).copy()
         if noise:
             noise_seed = ref.get('noise_seed') if noise_seed is None else noise_seed
             if noise_seed is None:
                 raise ValueError('Explicit independent train/fixed validation noise seed required')
             rng = np.random.default_rng(int(noise_seed))
             z *= rng.normal(1.0, noise, size=z.shape).astype(np.float32)
+        if self.events['enabled']:
+            # Preserve the exact legacy crop/noise values while constructing an
+            # independently noised full trajectory.  Its crop is overwritten
+            # before the event so A/B have exactly the same pre-event crop.
+            event_ref = dict(ref, noise_seed=ref.get('noise_seed') if noise_seed is None else noise_seed)
+            full = np.asarray(trajectory, np.float32).copy()
+            if noise:
+                outside_rng = keyed_rng(self.events, self.digest, event_ref, L, H, component='outside_noise')
+                full *= outside_rng.normal(1.0, noise, size=full.shape).astype(np.float32)
+            full[start:start + L + H] = z
+            selected = ref.get('channel_indices')
+            if selected is not None:
+                selected = np.asarray(selected, dtype=np.int64)
+                if (selected.ndim != 1 or not len(selected) or len(np.unique(selected)) != len(selected)
+                        or np.any(selected < 0) or np.any(selected >= self.channels)):
+                    raise ValueError('Invalid event channel subset')
+                event_base = full[:, selected]
+                clean_crop = z[:, selected].copy()
+            else:
+                event_base = full
+                clean_crop = z.copy()
+            event_rng = keyed_rng(self.events, self.digest, event_ref, L, H)
+            transformed, metadata = apply_events(event_base, self.events, event_rng,
+                                                 forced_family=ref.get('event_family'))
+            if selected is None:
+                z = transformed[start:start + L + H].copy()
+                event_crop = z
+            else:
+                z[:, selected] = transformed[start:start + L + H]
+                metadata['channels'] = selected[np.asarray(metadata['channels'], dtype=np.int64)].tolist()
+                metadata['selected_channels'] = selected.tolist()
+                event_crop = z[:, selected]
+            self.last_event_metadata = metadata
+            self.last_event_stats = event_episode_stats(metadata, event_crop, start, L, H,
+                                                        base_observed=clean_crop)
+            self._record_event_stats(self.last_event_stats)
         times = torch.arange(start, start + L + H, dtype=torch.float64) * self.step_hours
         time_features = self.time_features[start:start + L + H]
         if self._calendar_shift is not None:
@@ -406,8 +451,39 @@ class CorpusBank:
                                           time_features[:L].clone(), time_features[L:].clone()),
                             torch.from_numpy(z[L:].copy()), torch.tensor(origin))
 
+    def _record_event_stats(self, record):
+        stats = self._event_stats
+        boolean_fields = ('no_affected_values', 'context_affected', 'active_at_context_end',
+                          'release_in_horizon', 'persists_to_horizon_end', 'future_only_onset')
+        stats['episodes'] += 1
+        stats['families'][record['family']] = stats['families'].get(record['family'], 0) + 1
+        for key in boolean_fields:
+            stats['counts'][key] = stats['counts'].get(key, 0) + int(record[key])
+        for key, value in (('partial_channel_event', 0 < record['event_channels'] < record['channels']),
+                           ('all_channel_event', record['event_channels'] == record['channels'])):
+            stats['counts'][key] = stats['counts'].get(key, 0) + int(value)
+        stats['full_flat_channels'] += record['full_flat_channels']
+        stats['channels'] += record['channels']
+
+    def event_statistics(self):
+        """Return episode-level counts and rates; never passed to the model."""
+        stats = copy.deepcopy(self._event_stats)
+        count = stats['episodes']
+        stats['rates'] = {key: value/count for key, value in stats['counts'].items()} if count else {}
+        stats['full_flat_channel_fraction'] = (stats['full_flat_channels']/stats['channels']
+                                                if stats['channels'] else 0.)
+        return stats
+
     def batch(self, refs, L, H, noise=0.0):
-        return collate_episodes([self.episode(ref, L, H, noise=noise) for ref in refs])
+        episodes = []
+        self.last_event_records = []
+        for ref in refs:
+            episodes.append(self.episode(ref, L, H, noise=noise))
+            if self.events['enabled']:
+                self.last_event_records.append(dict(ref=copy.deepcopy(ref),
+                    metadata=copy.deepcopy(self.last_event_metadata),
+                    stats=copy.deepcopy(self.last_event_stats)))
+        return collate_episodes(episodes)
 
 
 def validate_disjoint(train, val):
@@ -500,7 +576,7 @@ class ExhaustiveSampler:
         else:
             self.order = self.rng.permutation(self._size(phase))
 
-    def batch(self, batch_size=1, global_update=0, noise=0.1):
+    def batch(self, batch_size=1, global_update=0, noise=0.1, *, event_channel_indices=None):
         if batch_size < 1:
             raise ValueError('batch_size must be positive')
         phase = self._mode(global_update)
@@ -518,6 +594,11 @@ class ExhaustiveSampler:
                    'start': (index % windows) * _stride(self.stride, family),
                    'noise_seed': int(self.rng.integers(0, 2**63 - 1))}
             refs.append(ref); self.visited[family][index] = True; self.exposures[family] += 1
+        if event_channel_indices is not None:
+            if len(event_channel_indices) != batch_size:
+                raise ValueError('Event channel subsets must match batch size')
+            for ref, indices in zip(refs, event_channel_indices):
+                ref['channel_indices'] = list(indices)
         self.last_refs = refs
         return self.bank.batch(refs, self.L, self.H, noise)
 

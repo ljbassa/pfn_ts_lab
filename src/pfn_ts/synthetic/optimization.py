@@ -37,12 +37,51 @@ def _check_training_contract(model, batch: EpisodeBatch) -> tuple[int, int, int]
     return b, h, c
 
 
-def _target_truth(batch, stats):
+def _target_truth(batch, stats, baseline_query=None):
     # Statistics are exclusively from the observed context.  Future values never
     # enter feature generation, PFN context labels, or the query prediction path.
     b, _, c = batch.target.shape
-    truth = stats.normalize(batch.target.detach()).detach().transpose(1, 2).reshape(b * c, -1)
+    truth = stats.normalize(batch.target.detach()).detach()
+    if baseline_query is not None:
+        truth = truth - baseline_query
+    truth = truth.transpose(1, 2).reshape(b * c, -1)
     return truth
+
+
+_LOSS_NAMES = ('normalized_mse', 'asinh_mse', 'asinh_pinball50')
+
+
+def training_loss_name(model):
+    """Resolve the objective before any prediction or worker is launched."""
+    name = model.cfg.get('training', {}).get('loss_name', 'normalized_mse')
+    if name not in _LOSS_NAMES:
+        raise ValueError(f'Unknown training.loss_name {name!r}; expected one of {_LOSS_NAMES}')
+    return name
+
+
+def _loss_sum(prediction, truth, loss_name, baseline=None):
+    """Sum loss over tasks: truth is original normalized target, not residual.
+
+    PFN prediction may be a residual, in which case the context-only baseline
+    is reconstructed before applying a nonlinear loss. The MSE formulation is
+    deliberately unchanged for bitwise compatibility with existing runs.
+    """
+    if loss_name == 'normalized_mse':
+        if baseline is not None:
+            truth = truth - baseline
+        return (prediction - truth).square().sum()
+    if baseline is not None:
+        prediction = prediction + baseline
+    difference = torch.asinh(prediction) - torch.asinh(truth)
+    if loss_name == 'asinh_mse':
+        return difference.square().sum()
+    if loss_name == 'asinh_pinball50':
+        return (0.5 * difference.abs()).sum()
+    raise ValueError(f'Unknown training.loss_name {loss_name!r}')
+
+
+def _objective_label(loss_name):
+    return 'context_normalized_mse' if loss_name == 'normalized_mse' else loss_name
 
 
 def _gradient_reports(model, *, strict_temporal: bool) -> tuple[dict, dict]:
@@ -66,7 +105,8 @@ def _gradient_norm(value) -> float:
 
 
 def _multi_output_backward(model, batch, features, normalized_context, stats, *,
-                           target_chunk_size: int, loss_divisor: float) -> tuple[float, dict]:
+                           target_chunk_size: int, loss_divisor: float,
+                           baseline_query=None, loss_name='normalized_mse') -> tuple[float, dict]:
     b, h, c = batch.target.shape
     originals = (features.x_context, features.x_query)
     for value in originals:
@@ -76,7 +116,7 @@ def _multi_output_backward(model, batch, features, normalized_context, stats, *,
     if prediction.shape != batch.target.shape:
         raise RuntimeError('Multi-output backend must return normalized predictions [B,H,C]')
     truth = stats.normalize(batch.target.detach()).detach()
-    loss = (prediction - truth).square().mean()
+    loss = _loss_sum(prediction, truth, loss_name, baseline_query) / (b * h * c)
     if not torch.isfinite(loss):
         raise FloatingPointError('Non-finite multi-output full-target loss')
     if not loss.requires_grad:
@@ -87,7 +127,7 @@ def _multi_output_backward(model, batch, features, normalized_context, stats, *,
     if any(value is not None and not torch.isfinite(value).all() for value in input_gradients):
         raise FloatingPointError('Non-finite common-X gradients')
     return float(loss.detach()), {
-        'objective': 'context_normalized_mse', 'loss_divisor': float(loss_divisor),
+        'objective': _objective_label(loss_name), 'loss_divisor': float(loss_divisor),
         'batch_size': b, 'horizon': h, 'channels': c,
         'feature_count': int(features.x_context.shape[-1]),
         'target_chunk_size': int(target_chunk_size), 'target_chunks': 1,
@@ -107,9 +147,11 @@ def _multi_output_backward(model, batch, features, normalized_context, stats, *,
 
 def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
                          loss_divisor: float = 1.0) -> tuple[float, dict]:
-    """Backward every target's equal-weight context-normalized squared error.
+    """Backward the configured equal-weight loss over all normalized targets.
 
-    Returned loss is the unscaled sum(error**2)/(B*H*C).  ``loss_divisor``
+    Default is MSE; transformed losses apply to final reconstructed predictions
+    and targets after context normalization. The returned value is the element
+    mean before ``loss_divisor``. ``loss_divisor``
     scales gradients only, allowing the runner to weight accumulation microbatches.
     With unequal microbatch sizes, set divisor=total_elements/microbatch_elements;
     equal-size microbatches use divisor=grad_accum_steps.  No optimizer step occurs.
@@ -120,6 +162,7 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
     the same multi-output prediction contract; scalar task calls stay in the backend.
     """
     b, h, c = _check_training_contract(model, batch)
+    loss_name = training_loss_name(model)
     if isinstance(target_chunk_size, bool) or int(target_chunk_size) != target_chunk_size or target_chunk_size < 1:
         raise ValueError('target_chunk_size must be a positive integer')
     if not math.isfinite(loss_divisor) or loss_divisor <= 0:
@@ -129,15 +172,19 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
         model.backbone.check_task_batch(min(b * c, int(target_chunk_size)),
                                        batch.inputs.z_context.shape[1])
     features, normalized_context, stats = model.make_features(batch.inputs)
+    labels, baseline_query = model.pfn_targets(normalized_context, batch.inputs)
     if not scalar_tasks:
-        return _multi_output_backward(model, batch, features, normalized_context, stats,
-                                      target_chunk_size=target_chunk_size, loss_divisor=loss_divisor)
+        return _multi_output_backward(model, batch, features, labels, stats,
+                                      target_chunk_size=target_chunk_size, loss_divisor=loss_divisor,
+                                      baseline_query=baseline_query, loss_name=loss_name)
     originals = (features.x_context, features.x_query)
     train_features = any(parameter.requires_grad for parameter in model.feature_generator.parameters())
     if train_features and not all(value.requires_grad for value in originals):
         raise RuntimeError('Temporal Xc/Xq detached before the two-stage VJP')
     leaves = tuple(value.detach().requires_grad_(train_features) for value in originals)
     target_truth = _target_truth(batch, stats)
+    baseline_tasks = (baseline_query.transpose(1, 2).reshape(b * c, h)
+                      if baseline_query is not None else None)
     denominator = b * h * c
     squared_error_sum = batch.target.new_zeros(())
     task_count = b * c
@@ -146,11 +193,12 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
     # owns scalar task packing/calls.  Backward per yielded chunk frees its PFN
     # graph before the next chunk; every task retains all P=d_psi+C*p features.
     for start, stop, prediction in model.backbone.iter_task_predictions(
-            leaves[0], normalized_context.detach(), leaves[1],
+            leaves[0], labels.detach(), leaves[1],
             task_chunk_size=int(target_chunk_size), checkpoint_tasks=False):
         if prediction.shape != target_truth[start:stop].shape:
             raise RuntimeError('Scalar PFN output shape violates target-task contract')
-        chunk_sum = (prediction - target_truth[start:stop]).square().sum()
+        chunk_sum = _loss_sum(prediction, target_truth[start:stop], loss_name,
+                              None if baseline_tasks is None else baseline_tasks[start:stop])
         if not torch.isfinite(chunk_sum):
             raise FloatingPointError(f'Non-finite full-target loss at task range [{start},{stop})')
         squared_error_sum.add_(chunk_sum.detach())
@@ -167,7 +215,7 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
         torch.autograd.backward(originals, input_gradients)
     modules, backbone = _gradient_reports(model, strict_temporal=True)
     return float(squared_error_sum / denominator), {
-        'objective': 'context_normalized_mse',
+        'objective': _objective_label(loss_name),
         'loss_divisor': float(loss_divisor),
         'batch_size': b, 'horizon': h, 'channels': c,
         'feature_count': int(originals[0].shape[-1]),
@@ -193,19 +241,23 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
 def monolithic_full_loss(model, batch: EpisodeBatch) -> Tensor:
     """Small-fixture reference; retains the full PFN graph and is not a trainer."""
     b, _, c = _check_training_contract(model, batch)
+    loss_name = training_loss_name(model)
     scalar_tasks = isinstance(model.backbone, ScalarBackbone)
     if scalar_tasks:
         model.backbone.check_task_batch(b * c, batch.inputs.z_context.shape[1])
     features, normalized_context, stats = model.make_features(batch.inputs)
+    labels, baseline_query = model.pfn_targets(normalized_context, batch.inputs)
     if not scalar_tasks:
-        prediction = model.predict_normalized(features, normalized_context.detach())
+        prediction = model.predict_normalized(features, labels.detach())
         truth = stats.normalize(batch.target.detach()).detach()
-        return (prediction - truth).square().mean()
+        return _loss_sum(prediction, truth, loss_name, baseline_query) / truth.numel()
     truth = _target_truth(batch, stats)
+    baseline_tasks = (baseline_query.transpose(1, 2).reshape(b * c, -1)
+                      if baseline_query is not None else None)
     prediction = torch.cat([prediction for _, _, prediction in model.backbone.iter_task_predictions(
-        features.x_context, normalized_context.detach(), features.x_query,
+        features.x_context, labels.detach(), features.x_query,
         task_chunk_size=b * c, checkpoint_tasks=False)], dim=0)
-    return (prediction - truth).square().mean()
+    return _loss_sum(prediction, truth, loss_name, baseline_tasks) / truth.numel()
 
 
 @torch.no_grad()
@@ -230,6 +282,7 @@ def audit_target_chunk_invariance(model, inputs: ForecastInputs, *,
         model.eval()
         with torch.random.fork_rng(devices=cuda_devices):
             features, z, _ = model.make_features(inputs)
+            z, _ = model.pfn_targets(z, inputs)
             b, l, c = z.shape
             total = b * c
             cpu_rng = torch.random.get_rng_state()

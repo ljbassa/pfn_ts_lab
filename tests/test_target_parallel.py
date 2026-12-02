@@ -487,3 +487,17 @@ def test_profile_rejects_target_parallel_before_model_rng_or_cuda_work(tmp_path,
     with pytest.raises(ValueError, match='benchmark_target_parallel'):
         runner.profile(cfg, output)
     assert not output.exists()
+
+
+def test_seasonal_residual_parallel_matches_single_device():
+    torch.manual_seed(711)
+    reference = debug_model()
+    reference.cfg['seasonal_residual'] = {'enabled': True, 'periods_hours': [6., 24.]}
+    parallel = deepcopy(reference)
+    value = batch(batch_size=2, channels=7, lookback=32, horizon=5)
+    expected, reference_report = full_target_backward(reference, value, target_chunk_size=3)
+    with TargetParallelExecutor(parallel, ['cpu', 'cpu']) as executor:
+        actual, report = executor.backward(value, target_chunk_size=3)
+    assert actual == expected
+    assert report['target_coverage'] == reference_report['target_coverage'] == '7/7'
+    assert_exact_gradients(parallel, reference)

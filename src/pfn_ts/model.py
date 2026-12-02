@@ -5,6 +5,7 @@ from torch import nn
 from .data.episodes import ForecastInputs
 from .modules.temporal import TemporalFeatureGenerator,TimeOnlyFeatureGenerator
 from .modules.normalization import context_stats
+from .modules.seasonal import fit_seasonal_baseline
 from .backbones.registry import build_backbone
 
 
@@ -72,6 +73,19 @@ class TemporalPFN(nn.Module):
         self._check_prediction(pred,(B,H,C))
         return pred
 
+    def pfn_targets(self,z,inputs):
+        """Context PFN labels and a query baseline; frontend already received z.
+
+        Disabled returns the exact original tensor and avoids the solver entirely.
+        """
+        cfg=self.cfg.get('seasonal_residual',{})
+        if not cfg.get('enabled',False):
+            return z,None
+        baseline_context,baseline_query,debug=fit_seasonal_baseline(
+            z.detach(),inputs.t_context,inputs.t_query,cfg)
+        self.last_seasonal_debug=debug
+        return z-baseline_context,baseline_query
+
     @staticmethod
     def _check_prediction(pred,shape):
         if not isinstance(pred,torch.Tensor) or tuple(pred.shape)!=shape:
@@ -82,7 +96,10 @@ class TemporalPFN(nn.Module):
 
     def forward(self,inputs: ForecastInputs):
         feats,z,stats=self.make_features(inputs)
-        return stats.denormalize(self.predict_normalized(feats,z))
+        labels,baseline=self.pfn_targets(z,inputs)
+        pred=self.predict_normalized(feats,labels)
+        if baseline is not None: pred=pred+baseline
+        return stats.denormalize(pred)
 
     def optimizer_groups(self):
         new=[p for p in self.feature_generator.parameters() if p.requires_grad]

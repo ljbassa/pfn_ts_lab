@@ -189,7 +189,23 @@ def test_mixed_fixed_manifest_is_immutable_and_reload_keeps_subsets(tmp_path):
         MixedFixedValidation(bank, broken)
 
 
-@pytest.mark.parametrize('mix', [[], [20], [20, 20], [0, 20], [20, 161], [True, 20], [10.0, 20]])
+def test_single_channel_count_supports_specialization_resume_and_validation(mixed_bank, tmp_path):
+    sampler = MixedChannelSampler(mixed_bank, 4, 3, stride=1, seed=19, channel_mix=[7])
+    assert sampler.batch(noise=0.1).target.shape == (1, 3, 7)
+    resumed = MixedChannelSampler(mixed_bank, 4, 3, stride=1, seed=19, channel_mix=[7])
+    resumed.load_state_dict(sampler.state_dict())
+    expected = sampler.batch(noise=0.1)
+    actual = resumed.batch(noise=0.1)
+    assert torch.equal(actual.target, expected.target)
+    assert torch.equal(actual.inputs.z_context, expected.inputs.z_context)
+    bank = fixture_bank(tmp_path, 'single_validation', seed=82, purpose='validation', length=12)
+    fixed = MixedFixedValidation.create(bank, tmp_path/'single_fixed.json', 4, 3,
+                                       num_episodes=4, seed=91, stride=1, channel_mix=[7])
+    assert len(fixed.refs) == 4
+    assert all(batch.target.shape == (1, 3, 7) for batch in fixed.batches())
+
+
+@pytest.mark.parametrize('mix', [[], [20, 20], [0, 20], [20, 161], [True, 20], [10.0, 20]])
 def test_invalid_channel_mixtures_fail_before_sampling(mixed_bank, mix):
     with pytest.raises(ValueError, match='channel_mix'):
         MixedChannelSampler(mixed_bank, 4, 3, channel_mix=mix)

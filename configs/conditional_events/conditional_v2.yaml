@@ -1,0 +1,30 @@
+# v2 is opt-in. Original random-event and conditional v1 configs stay unchanged.
+includes:
+  - ../experiment/synthetic_continuous14_shape_calendar.yaml
+events:
+  enabled: false
+seasonal_residual:
+  enabled: false
+conditional_events:
+  version: conditional_v2
+  event_mode: conditional_v2
+  profile: window_independent_broad
+  seed: 20261125
+  tau_range: [2.0, 64.0]
+  delay_range: [2, 160]
+  theta_on_range: [0.35, 1.25]
+  theta_off_ratio_range: [0.15, 0.65]
+  gain_range: [2.0, 6.0]
+  gamma_range: [0.08, 0.60]
+  calibration_steps: 64
+  burnin_steps: 320
+  trajectories_per_system: 4
+  minimum_systems_per_regime: 256  # expands to cover every existing base row
+  normal_carrier: true
+  release_mode: committed_decay
+  sampling: stratified
+  split_policy: checkerboard_tau_delay
+validation:
+  event_panel:
+    enabled: true
+    seed: 910125

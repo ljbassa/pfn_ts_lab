@@ -1,0 +1,19 @@
+# One fresh conditional-v2 study; the launcher places target tasks on GPUs 4/5.
+includes:
+  - conditional_v2.yaml
+run:
+  seed: 0
+  device: cuda:0
+  target_devices: [cuda:0, cuda:1]
+training:
+  loss_name: normalized_mse
+  max_updates: 40000
+  val_every: 250
+  save_last_every: 10
+  log_every: 1
+validation:
+  metric: context_normalized_mse
+  num_episodes: 2
+conditional_events:
+  # More finite proposals, with exactly the same acceptance rule and prior.
+  quota_attempts: 2048

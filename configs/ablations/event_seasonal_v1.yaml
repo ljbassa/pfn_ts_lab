@@ -1,0 +1,36 @@
+suite_id: event_seasonal_v1
+base_config: configs/experiment/synthetic_continuous14_shape_calendar.yaml
+output_root: runs/ablations
+events:
+  enabled: false
+  version: event_v1
+  seed: 20261124
+seasonal_residual:
+  enabled: false
+  version: harmonic_ridge_v1
+  periods_source: explicit_hours
+  periods_hours: [6, 24, 168, 720]
+  min_observed_cycles: 2.0
+  min_samples_per_period: 4.0
+  ridge_lambda: 0.01
+  solver_dtype: float32
+validation_event_panel:
+  enabled: true
+  seed: 910101
+profiles:
+  smoke:
+    max_updates: 2
+    num_episodes: 2
+    val_every: 2
+    save_last_every: 1
+  proxy:
+    max_updates: 1000
+    num_episodes: 2
+    val_every: 250
+    save_last_every: 10
+  full: {}
+gpu_assignment:
+  A: 2
+  B: 3
+  C: 4
+  D: 5

@@ -4,6 +4,31 @@
 
 The canonical `src/pfn_ts/synthetic/` package implements this synthetic training entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. By default it initializes the temporal encoder, channel interaction block, time-query cross-attention block and shared projection from the architecture configuration and seed, and loads the original pretrained tabular PFN manifest. Explicit `--init-from` supports selective weight transfer with matching module architecture and a new training policy; `--resume` retains exact same-run optimizer/sampler/RNG continuation. Source normalization statistics are never imported into model inputs. Real-trained parents require an explicit non-strict configuration and retain their exposure provenance.
 
+## Event priors and seasonal residuals
+
+The shared trainer supports separate opt-in event paths. The original corpus files
+remain unchanged; the selected adapter generates events before cropping, and event
+metadata stays outside model inputs.
+
+- [Event/seasonal A/B/C/D interface](configs/ablations/README.md):
+  `scripts/run_ablation.py` selects one independent arm for inspection, training,
+  resume or evaluation. Seasonal residuals are explicitly configured.
+- [Conditional events v1](configs/conditional_events/README.md):
+  `scripts/run_conditional_events.py` uses an observed driver and preserves the
+  original unconditional path as a separate control.
+- [Conditional events v2](configs/conditional_events/README_V2.md):
+  `scripts/run_conditional_events_v2.py` uses reusable system mechanisms, repeated
+  events and fixed event validation panels. Global observed holds and guarded
+  prior-stage checkpoint transitions are implemented in
+  `synthetic/global_hold.py` and `synthetic/prior_stage.py`.
+
+Versioned files include the model, shared training/evaluation code, event generators,
+configuration templates, launchers and regression tests. This publication excludes
+datasets, model weights, run directories, generated reports and local prediction
+archives. New generated outputs are ignored; previously tracked history is unchanged.
+Per-run research snapshots under `runs/` remain separate from these shared interfaces;
+they are not imported by the standard trainer.
+
 The default configuration is `configs/experiment/synthetic_full160.yaml`: frozen PFN, FP32, L=96, H=96, C_train=160, p=4, d_psi=14 (`continuous_calendar14`), episode batch 1, target chunk 1, 50,000 optimizer updates, validation/save every 500, accumulation 1 and disabled early stopping. Explicit `module.time_feature_mode=running_calendar` and `relative` retain the historical d_psi=19 and d_psi=9 representations. That update budget is a user-selected budget, not a TimePFN paper budget. Large generation and training are explicit commands and are never launched by a test or by setup.
 
 길이 혼합 학습은 `--length-mode short|long|both` 또는 `--length-pairs 96-96 256-96 672-192`로 선택합니다. `short`는 96-96/96-192/96-336, `long`은 256-96/672-192, `both`는 다섯 조합을 사용합니다. 기존 길이 1024 corpus를 그대로 사용할 수 있습니다. C40 실험 설정, 기존 checkpoint에서 시작하는 방법, 길이별 검증 및 CPU 모의 학습은 [길이 혼합 학습 가이드](docs/LENGTH_MIXTURE_TRAINING.md)를 참고하세요.

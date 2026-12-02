@@ -19,9 +19,9 @@ from ..data.episodes import EpisodeBatch, ForecastInputs
 from ..engine.repro import atomic_json, sha256_file
 
 
-def _channel_mix(values, source_channels):
-    if not isinstance(values, (list, tuple)) or len(values) < 2:
-        raise ValueError('channel_mix must contain at least two distinct channel counts')
+def _channel_mix(values, source_channels, *, allow_single=True):
+    if not isinstance(values, (list, tuple)) or len(values) < (1 if allow_single else 2):
+        raise ValueError('channel_mix must contain at least one channel count')
     if any(isinstance(c, bool) or not isinstance(c, int) or not 1 <= c <= source_channels
            for c in values) or len(set(values)) != len(values):
         raise ValueError('channel_mix must contain unique positive integers <= source channels')
@@ -93,11 +93,12 @@ class MixedChannelSampler:
                 self.cycles += 1
             channels = self.order[self.cursor]
             self.cursor += 1
-        # Existing bank materialization is bounded to the selected cropped batch;
-        # nothing copies or changes the full source corpus.
-        full = self.base.batch(batch_size, global_update, noise)
+        # Channel RNG is independent of the base sampler, so sampling indices
+        # first preserves the existing source/crop and channel selection order.
+        # The selected channels define the event prior's episode width.
         indices = [np.sort(self.rng.choice(self.bank.channels, channels, replace=False)).tolist()
                    for _ in range(batch_size)]
+        full = self.base.batch(batch_size, global_update, noise, event_channel_indices=indices)
         result = _select_channels(full, indices)
         self.last_refs = [dict(ref, channels=channels, channel_indices=selected)
                           for ref, selected in zip(self.base.last_refs, indices)]

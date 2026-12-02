@@ -52,6 +52,18 @@ def apply_overrides(config, overrides=()):
 def _config_defaults(config):
     """Fill overrideable defaults without consuming the legacy update alias."""
     config = deepcopy(config)
+    if config.get('conditional_events') is not None:
+        from .conditional_events import validate_conditional_config
+        config['conditional_events'] = validate_conditional_config(config['conditional_events'])
+    if config.get('narrow_shift') is not None:
+        from .narrow_shift import validate_narrow_shift_config
+        config['narrow_shift'] = validate_narrow_shift_config(config['narrow_shift'])
+    if config.get('calendar_coherent') is not None:
+        from .calendar_coherent import validate_calendar_coherent_config
+        config['calendar_coherent'] = validate_calendar_coherent_config(config['calendar_coherent'])
+    if 'training_target_projection' in config:
+        from .conditional_mean_targets import validate_training_target_projection
+        config['training_target_projection'] = validate_training_target_projection(config['training_target_projection'])
     config.setdefault('run', {}).setdefault('target_devices', [])
     data = config.setdefault('data', {})
     data.setdefault('channel_mix', [])
@@ -105,6 +117,33 @@ def validate_config(config):
     if any(config.get(key) for key in ['parent', 'init_from', 'init-from']):
         raise ValueError('Pass checkpoint initialization through --init-from, not YAML parent/init_from')
     d, t, v = config['data'], config['training'], config['validation']
+    if 'training_target_projection' in config:
+        from .conditional_mean_targets import validate_projection_compatibility
+        validate_projection_compatibility(config)
+    narrow_enabled = bool((config.get('narrow_shift') or {}).get('enabled', False))
+    if narrow_enabled:
+        if (d.get('length_mode', 'fixed') != 'fixed' or d.get('lookback') != 96
+                or d.get('horizon') != 96 or d.get('channel_mix') != [7]
+                or (config.get('conditional_events') or {}).get('family') != 'permanent_shift'):
+            raise ValueError('Narrow shift experiment requires fixed96->96, channel_mix=[7], permanent_shift')
+    if config.get('conditional_events') is not None:
+        from .conditional_events import validate_conditional_config
+        validate_conditional_config(config['conditional_events'])
+        if (config.get('events') or {}).get('enabled'):
+            raise ValueError('conditional_events cannot be stacked with events.enabled')
+        if min(d.get('channel_mix') or [d['channels']]) < 2:
+            raise ValueError('Conditional experiments require >=2 visible channels')
+        if config['conditional_events'].get('version') == 'conditional_v2' and min(d.get('channel_mix') or [d['channels']]) < 3:
+            raise ValueError('Conditional v2 requires >=3 visible channels')
+        if config['conditional_events'].get('version') == 'conditional_v2' and v['mode'] != 'none' and not (v.get('event_panel') or {}).get('enabled'):
+            raise ValueError('Conditional v2 validation requires the immutable event_panel')
+    if v.get('conditional_v2_panel') is not None and v['mode'] != 'none' and not (v.get('event_panel') or {}).get('enabled'):
+        raise ValueError('A common conditional_v2_panel requires event_panel.enabled')
+    if t.get('loss_name', 'normalized_mse') not in ('normalized_mse', 'asinh_mse', 'asinh_pinball50'):
+        raise ValueError('training.loss_name must be normalized_mse, asinh_mse or asinh_pinball50')
+    keep_every = t.get('keep_checkpoints_every')
+    if keep_every is not None and (type(keep_every) is not int or keep_every < 1):
+        raise ValueError('training.keep_checkpoints_every must be a positive integer or omitted')
     validate_calendar_timezone(d.get('calendar_timezone'))
     validate_time_feature_config(config['module'])
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
@@ -118,6 +157,22 @@ def validate_config(config):
         if type(d[key]) is not int or d[key] < 1:
             raise ValueError(f'data.{key} must be a positive integer')
     length_pairs = resolve_length_pairs(d)
+    calendar_coherent = config.get('calendar_coherent') or {}
+    if calendar_coherent.get('enabled'):
+        from .calendar_coherent import validate_calendar_coherent_config
+        calendar_coherent = validate_calendar_coherent_config(calendar_coherent)
+        if (config.get('conditional_events') is not None or narrow_enabled
+                or (config.get('events') or {}).get('enabled')
+                or (config.get('seasonal_residual') or {}).get('enabled')
+                or (v.get('event_panel') or {}).get('enabled')
+                or v.get('conditional_v2_panel') is not None):
+            raise ValueError('Calendar-coherent experiments require a separate event-free, PFN-only configuration')
+        if config['module'].get('time_feature_mode') != 'continuous_calendar14':
+            raise ValueError('Calendar-coherent experiments require continuous_calendar14')
+        if min(L for L, _ in length_pairs) < calendar_coherent['prefix_steps']:
+            raise ValueError('Calendar-coherent context must cover the calibration prefix')
+        if t.get('loss_name', 'normalized_mse') != 'normalized_mse':
+            raise ValueError('Calendar-coherent pilots retain the existing normalized MSE')
     variable_lengths = d.get('length_mode', 'fixed') != 'fixed'
     schedule = d.get('shape_schedule', 'independent')
     if schedule not in ('independent', 'balanced_cartesian'):
@@ -172,7 +227,7 @@ def validate_config(config):
     if not isinstance(channel_mix, list):
         raise ValueError('data.channel_mix must be a list')
     if channel_mix:
-        if (len(channel_mix) < 2 or any(type(c) is not int or not 1 <= c <= d['channels'] for c in channel_mix)
+        if (any(type(c) is not int or not 1 <= c <= d['channels'] for c in channel_mix)
                 or len(set(channel_mix)) != len(channel_mix)):
             raise ValueError('channel_mix requires distinct positive channel counts within the source corpus')
         if profile not in ('mixed_channels', 'mixed_channels40', 'debug_smoke'):
@@ -272,9 +327,10 @@ def validate_config(config):
         allowed = ['synthetic', 'real'] if v['mode'] == 'both' else [v['mode']]
         if v['selection_source'] not in allowed:
             raise ValueError('Selection source must be an explicitly computed validation metric')
-        expected = {'synthetic': 'context_normalized_mse', 'real': 'target_train_standardized_mse'}[v['selection_source']]
-        if v['metric'] != expected:
-            raise ValueError(f'Selection from {v["selection_source"]} requires explicit validation.metric={expected}')
+        allowed_metrics = {'synthetic': ('context_normalized_mse', 'asinh_mse'),
+                           'real': ('target_train_standardized_mse',)}[v['selection_source']]
+        if v['metric'] not in allowed_metrics:
+            raise ValueError(f'Selection from {v["selection_source"]} requires validation.metric in {allowed_metrics}')
     if v['mode'] in ['synthetic', 'both']:
         if not d.get('validation_corpus'):
             raise ValueError('Synthetic selection requires an independent validation corpus')

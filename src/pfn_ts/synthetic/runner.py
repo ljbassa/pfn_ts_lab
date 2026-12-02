@@ -3,6 +3,7 @@ from copy import deepcopy
 from contextlib import ExitStack
 from pathlib import Path
 import csv
+import hashlib
 import json
 import math
 import os
@@ -20,6 +21,7 @@ from .lengths import LengthMixtureSampler, LengthFixedValidation, resolve_length
 from .optimization import full_target_backward, profile_full_update
 from .schedules import restore_scheduler
 from .validation import evaluate_validation, SelectionController, real_validation_identity
+from .prior_stage import pending_prior_stage_validation, KIND as PRIOR_STAGE_KIND
 from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
 from ..data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
 from ..modules.time import time_feature_dim
@@ -47,9 +49,45 @@ def _banks(cfg, run):
     d, v = cfg['data'], cfg['validation']
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
     time_mode = cfg['module'].get('time_feature_mode', 'relative')
-    train_bank = CorpusBank(d['train_corpus'], strict=True, allow_smoke=allow_smoke,
+    panel_options = v.get('event_panel') or {}
+    panel_enabled = bool(panel_options.get('enabled', False))
+    conditional = cfg.get('conditional_events')
+    conditional_v2 = conditional is not None and conditional.get('version') == 'conditional_v2'
+    narrow_shift = cfg.get('narrow_shift') or {}
+    narrow_enabled = bool(narrow_shift.get('enabled', False))
+    calendar_coherent = cfg.get('calendar_coherent') or {}
+    calendar_enabled = bool(calendar_coherent.get('enabled', False))
+    panel_v2_override = v.get('conditional_v2_panel')
+    bank_type = CorpusBank
+    if conditional is not None:
+        from .conditional_corpus import ConditionalCorpusBank
+        bank_type = ConditionalCorpusBank
+        if conditional_v2:
+            from .conditional_v2_corpus import ConditionalV2CorpusBank
+            bank_type = ConditionalV2CorpusBank
+            if narrow_enabled:
+                from .narrow_shift import NarrowWitnessedShiftCorpusBank
+                bank_type = NarrowWitnessedShiftCorpusBank
+    if calendar_enabled:
+        from .calendar_coherent import CalendarCoherentCorpusBank
+        bank_type = CalendarCoherentCorpusBank
+    train_event_args = {'events': cfg.get('events')} if cfg.get('events') else {}
+    if conditional is not None:
+        train_event_args['conditional_events'] = conditional
+    if narrow_enabled:
+        train_event_args['narrow_shift'] = narrow_shift
+    if calendar_enabled:
+        train_event_args['calendar_coherent'] = calendar_coherent
+    train_bank_type = bank_type
+    if (cfg.get('training_target_projection') or {}).get('enabled'):
+        from .conditional_mean_targets import (CalendarARConditionalMeanTargetBank,
+            validate_projection_compatibility)
+        validate_projection_compatibility(cfg)
+        train_bank_type = CalendarARConditionalMeanTargetBank
+        train_event_args['training_target_projection'] = cfg['training_target_projection']
+    train_bank = train_bank_type(d['train_corpus'], strict=True, allow_smoke=allow_smoke,
                             calendar_start=calendar_start, time_feature_mode=time_mode,
-                            calendar_shift=d.get('calendar_shift'))
+                            calendar_shift=d.get('calendar_shift'), **train_event_args)
     if train_bank.manifest['purpose'] != 'train':
         raise ValueError('A validation corpus cannot serve as training data')
     if not allow_smoke and train_bank.manifest['usage_profile'] != 'full':
@@ -67,9 +105,36 @@ def _banks(cfg, run):
     fixed = None
     val_bank = None
     if v['mode'] in ('synthetic', 'both'):
-        val_bank = CorpusBank(d['validation_corpus'], strict=True, allow_smoke=allow_smoke,
+        panel_event_config = None
+        if panel_enabled:
+            panel_event_config = deepcopy(cfg.get('events') or {})
+            panel_event_config.update(enabled=True, seed=int(panel_options.get('seed', 910101)))
+        val_kwargs = {'events': panel_event_config} if panel_enabled else {}
+        if calendar_enabled:
+            val_kwargs['calendar_coherent'] = calendar_coherent
+        if conditional is not None:
+            # All controls select checkpoints on one identical conditional panel.
+            # Its seed/method do not depend on the training event mode.
+            panel_event_config = deepcopy(conditional)
+            panel_event_config.update(event_mode='conditional_v2' if conditional_v2 else 'conditional', seed=int(panel_options.get('seed', 910101)))
+            if conditional_v2:
+                panel_event_config.update(split='holdout', normal_carrier=True)
+            val_kwargs = {'conditional_events': panel_event_config}
+            if narrow_enabled:
+                val_kwargs['narrow_shift'] = dict(narrow_shift, render_mode='event')
+        val_bank_type = bank_type
+        if panel_v2_override is not None:
+            from .conditional_v2 import validate_v2_config
+            from .conditional_v2_corpus import ConditionalV2CorpusBank
+            panel_event_config = validate_v2_config(panel_v2_override)
+            panel_event_config.update(split='holdout',normal_carrier=True,
+                seed=int(panel_options.get('seed',910101)))
+            val_kwargs = {'conditional_events':panel_event_config}
+            val_bank_type = ConditionalV2CorpusBank
+        val_bank = val_bank_type(d['validation_corpus'], strict=True, allow_smoke=allow_smoke,
                               calendar_start=calendar_start, time_feature_mode=time_mode,
-                              calendar_shift=d.get('calendar_shift'))
+                              calendar_shift=d.get('calendar_shift'),
+                              **val_kwargs)
         validate_disjoint(train_bank, val_bank)
         if val_bank.channels != d['channels'] or val_bank.schema['step_hours'] != d['time_step_hours']:
             raise ValueError('Synthetic validation schema/time mapping must match the training profile')
@@ -77,16 +142,30 @@ def _banks(cfg, run):
             raise ValueError(f'Validation corpus length={val_bank.length} is too short; '
                              f'need at least {required_length} frames for length pairs {pairs}')
         path = Path(v.get('episodes_path') or (run / 'validation_episodes.json'))
+        base_path = path.with_name(path.stem + '.base' + path.suffix) if panel_enabled or calendar_enabled else path
         mixture = {'channel_mix': d['channel_mix']} if d.get('channel_mix') else {}
         if d['length_mode'] != 'fixed':
-            fixed = LengthFixedValidation.create(val_bank, path, pairs,
+            fixed = LengthFixedValidation.create(val_bank, base_path, pairs,
                         v['num_episodes'], v['fixed_seed'],
                         stride=d['crop_stride'], noise=v['noise'], **mixture)
         else:
             fixed_type = MixedFixedValidation if d.get('channel_mix') else FixedValidation
-            fixed = fixed_type.create(val_bank, path, d['lookback'], d['horizon'],
+            fixed = fixed_type.create(val_bank, base_path, d['lookback'], d['horizon'],
                                       v['num_episodes'], v['fixed_seed'],
                                       stride=d['crop_stride'], noise=v['noise'], **mixture)
+        if panel_enabled:
+            if conditional is not None or panel_v2_override is not None:
+                from .conditional_validation import FixedConditionalPanel
+                if conditional_v2 or panel_v2_override is not None:
+                    from .conditional_v2_validation import FixedConditionalV2Panel
+                    FixedConditionalPanel = FixedConditionalV2Panel
+                fixed = FixedConditionalPanel.create(val_bank, fixed, path, panel_event_config)
+            else:
+                from .event_validation import FixedEventPanel
+                fixed = FixedEventPanel.create(val_bank, fixed, path, panel_event_config)
+        if calendar_enabled:
+            from .calendar_coherent import FixedCalendarCoherentPanel
+            fixed = FixedCalendarCoherentPanel.create(val_bank, fixed, path)
     identity = dict(train_corpus_sha256=train_bank.digest,
                     validation_corpus_sha256=val_bank.digest if val_bank else None,
                     fixed_validation_sha256=fixed.digest if fixed else None,
@@ -109,6 +188,10 @@ def _banks(cfg, run):
         identity['training_schema']['shape_schedule'] = d['shape_schedule']
     if train_bank.calendar_shift_identity is not None:
         identity['training_schema']['calendar_shift'] = deepcopy(train_bank.calendar_shift_identity)
+    if calendar_enabled:
+        identity['training_schema']['calendar_coherent'] = deepcopy(train_bank.schema['calendar_coherent'])
+    if (cfg.get('training_target_projection') or {}).get('enabled'):
+        identity['training_schema']['training_target_projection'] = deepcopy(train_bank.schema['training_target_projection'])
     if v['mode'] in ('real', 'both'):
         real_manifest, real_digest = real_validation_identity(cfg)
         identity.update(real_validation_manifest=real_manifest, real_validation_sha256=real_digest)
@@ -150,6 +233,40 @@ def _provenance(cfg, train_bank, val_bank):
                 episode_calendar_shift=deepcopy(train_bank.calendar_shift_identity),
                 target_values_and_generation_unchanged=True,
                 calendar_conditioned_target_generation=False)
+    if cfg.get('conditional_events') is not None:
+        provenance['conditional_prior'] = dict(config=deepcopy(cfg['conditional_events']),
+            base_storage_unchanged=True, accepted_base_selection='bounded rejection within requested regime',
+            control_selection='off/legacy_random/conditional share candidate selection and full-trajectory noise',
+            sampler_exposure_scope='requested source windows; actual accepted base lineage is in pairing/event audit')
+        if cfg['conditional_events'].get('version') == 'conditional_v2':
+            provenance['conditional_prior'].update(
+                accepted_base_selection='bounded post-generation forecast strata, within requested regime',
+                control_selection='v2 and randomization-only share system draws; v1 retains its separate distribution',
+                system_scope='one fixed mechanism per regime/system_index/visible channel group',
+                split_policy=cfg['conditional_events']['split_policy'])
+    if (cfg.get('narrow_shift') or {}).get('enabled'):
+        provenance['narrow_shift_study'] = dict(config=deepcopy(cfg['narrow_shift']),
+            scope='separate opt-in fixed96/C7 witnessed permanent-shift experiment',
+            sampling='oracle admits observed-past witnesses and observed causes for future shifts',
+            future_state_used_for_admission_and_metrics_only=True,
+            oracle_metadata_given_to_model=False, broad_prior_unchanged=True,
+            validation_render_mode='event for both event and carrier-only training arms')
+    if (cfg.get('calendar_coherent') or {}).get('enabled'):
+        provenance['calendar_coherent_prior'] = deepcopy(train_bank.schema['calendar_coherent'])
+        provenance['calendar_coherent_prior'].update(
+            base_storage_unchanged=True, original_stratum_bit_exact=True,
+            gradient_targets='separate original GP and calendar-coherent synthetic views',
+            parameters_or_scale_fit_from_future_targets=False)
+        provenance['synthetic_calendar'].update(target_values_and_generation_unchanged=False,
+            calendar_conditioned_target_generation=True)
+    if (cfg.get('training_target_projection') or {}).get('enabled'):
+        provenance['training_target_projection'] = deepcopy(train_bank.schema['training_target_projection'])
+        provenance['training_target_projection'].update(
+            future_AR_innovations_integrated_out=True,
+            latent_phi_and_context_end_AR_state_used_for_labels_only=True,
+            raw_expected_MSE_gradient_preserved_at_fixed_theta=True,
+            clipping_and_Adam_expected_update_preservation_claimed=False,
+            sampled_synthetic_validation_unchanged=True)
     return provenance
 
 
@@ -316,6 +433,7 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
     saved = None
     transition = None
     chunk_transition = None
+    pending_prior_stage = False
     if resume is not None:
         if Path(resume).resolve().parent != run.resolve() or Path(resume).name != 'last.pt':
             raise ValueError('Resume only last.pt in the SAME run directory')
@@ -354,7 +472,9 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
         for name in ('initial.pt', 'config.json', 'history.csv'):
             if not (run / name).is_file():
                 raise FileNotFoundError(f'Missing same-run artifact: {name}')
-        if cfg['validation']['mode'] != 'none' and not (run / 'best.pt').exists():
+        pending_prior_stage = pending_prior_stage_validation(saved, cfg)
+        if (cfg['validation']['mode'] != 'none' and not (run / 'best.pt').exists()
+                and not pending_prior_stage):
             raise FileNotFoundError('Missing validation-selected best.pt')
     # Guards run before any corpus/model or real-loader construction.
     train_bank, val_bank, fixed, identity = _banks(cfg, run)
@@ -362,6 +482,7 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
         for key, value in identity.items():
             if saved.get(key) != value:
                 raise ValueError(f'Resume changed corpus/validation/schema identity: {key}')
+        pending_prior_stage_validation(saved, cfg, identity)
     seed_all(cfg['run']['seed'], cfg['run']['deterministic'])
     model = TemporalPFN(cfg).to(cfg['run']['device'])
     model._fresh_real_validation_manifest = identity['real_validation_manifest']
@@ -442,6 +563,33 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
     totals = deepcopy(saved['throughput']) if saved else dict(
         optimizer_updates=0, microbatches=0, episodes=0, target_tasks=0,
         forecast_values=0, peak_gpu_memory_bytes=0)
+    if saved and train_bank.events['enabled']:
+        prior_event_stats = saved['throughput'].get('event_statistics')
+        if prior_event_stats is not None:
+            train_bank._event_stats = {key: deepcopy(prior_event_stats[key]) for key in
+                                       ('episodes', 'families', 'counts', 'full_flat_channels', 'channels')}
+            if 'v2_sampling' in prior_event_stats:
+                train_bank._event_stats['v2_sampling'] = deepcopy(prior_event_stats['v2_sampling'])
+            if 'v2_quota_cursor' in prior_event_stats:
+                train_bank._event_stats['v2_quota_cursor'] = deepcopy(prior_event_stats['v2_quota_cursor'])
+    baseline_enabled = bool((cfg.get('seasonal_residual') or {}).get('enabled', False))
+    baseline_stats = (deepcopy(saved['throughput'].get('baseline_statistics')) if saved else None)
+    if baseline_enabled and baseline_stats is None:
+        baseline_stats = dict(episodes=0, episodes_with_active_periods=0, solve_failures=0,
+                              constant_residual_channels=0, residual_channels=0,
+                              active_period_counts={})
+    # A digest chain can be resumed without serializing a hashlib object.
+    # Entries include the exact crop/noise/shape/channel selection in order.
+    pairing_enabled = bool((v.get('event_panel') or {}).get('enabled', False))
+    pairing = (deepcopy(saved['throughput'].get('pairing_lineage')) if saved else None)
+    if pairing_enabled and pairing is None:
+        pairing = dict(algorithm='sha256-chain-canonical-json-v1', episodes=0,
+                       base_crop_sha256='00' * 32,
+                       event_realization_sha256=('00' * 32 if train_bank.events['enabled'] else None))
+
+    def advance_digest(previous, entry):
+        payload = json.dumps(entry, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+        return hashlib.sha256(bytes.fromhex(previous) + payload).hexdigest()
     previous_seconds = saved['runtime_seconds'] if saved else 0.0
     if saved:
         optimizer.load_state_dict(saved['optimizer'])
@@ -481,12 +629,14 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                 input_schema=identity['training_schema'],
                 target_coverage=(f'all selected C targets per microbatch; uncapped C{d["channels"]} source corpus'
                                  if d.get('channel_mix') else 'all C targets each microbatch'),
-                loss=('balanced length cycles; each microbatch mean context-normalized MSE; accumulation mean'
+                loss=(f"{t['loss_name']} on final context-normalized predictions; mean over all targets; accumulation mean"
+                      if t.get('loss_name', 'normalized_mse') != 'normalized_mse' else
+                      'balanced length cycles; each microbatch mean context-normalized MSE; accumulation mean'
                       if d['length_mode'] != 'fixed' else
                       'equal channel-count groups; each microbatch mean context-normalized MSE'
                       if d.get('channel_mix') else 'sum context-scaled squared errors / (B*H*C); accumulation mean'),
                 feature_width='d_psi + C * features_per_variable; no feature clipping',
-                checkpoint_selection=v['selection_source'], validation_mode=v['mode'],
+                checkpoint_selection=v['selection_source'], checkpoint_selection_metric=v['metric'], validation_mode=v['mode'],
                 train_corpus_identity=identity, train_corpus_retained_entirely=train_bank.manifest.get(
                     'validation_mode') != 'holdout_from_corpus',
                 target_execution=dict(devices=cfg['run']['target_devices'],
@@ -499,20 +649,60 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
     started = time.perf_counter()
 
     def save(name, phase='trained', reason=None):
-        return checkpoints.save(run / name, model, cfg, global_update=update, phase=phase,
+        event_report = train_bank.event_statistics() if train_bank.events['enabled'] else None
+        throughput = {**totals, 'corpus_exposure': sampler.exposure_report()}
+        if event_report is not None:
+            throughput['event_statistics'] = event_report
+        if baseline_enabled:
+            throughput['baseline_statistics'] = deepcopy(baseline_stats)
+        if pairing_enabled:
+            throughput['pairing_lineage'] = deepcopy(pairing)
+        saved_path = checkpoints.save(run / name, model, cfg, global_update=update, phase=phase,
             optimizer=optimizer, scheduler=scheduler, sampler_state=sampler.state_dict(),
             selection=control.state, corpus_identity=identity, provenance=provenance,
-            throughput={**totals, 'corpus_exposure': sampler.exposure_report()},
+            throughput=throughput,
             runtime_seconds=previous_seconds + time.perf_counter() - started, stop_reason=reason)
+        if event_report is not None:
+            atomic_json(run / 'event_stats.json', dict(global_update=update, statistics=event_report,
+                scope='actual selected model channels after the mixed-channel selection'))
+        if baseline_enabled:
+            atomic_json(run / 'baseline_stats.json', dict(global_update=update, statistics=baseline_stats,
+                note='training microbatches only; a solver error raises and rolls back the update'))
+        if pairing_enabled:
+            atomic_json(run / 'pairing_lineage.json', dict(global_update=update, **pairing))
+        return saved_path
 
     def validate():
-        metrics = evaluate_validation(model, cfg, fixed)
-        best_changed, stopped = control.observe(metrics['selection_metric'], update)
-        atomic_json(run / 'validation' / f'update_{update:07d}.json',
-                    dict(global_update=update, **metrics, selection=control.state))
-        if best_changed:
-            save('best.pt', 'initial' if update == 0 else 'trained')
-        return metrics, stopped
+        nonlocal pending_prior_stage
+        previous_selection = deepcopy(control.state)
+        previous_pending = pending_prior_stage
+        stage_record = next((item for item in reversed(
+            provenance.get('execution_transitions', []))
+            if item.get('kind') == PRIOR_STAGE_KIND), None)
+        try:
+            metrics = evaluate_validation(model, cfg, fixed)
+            if (cfg.get('narrow_shift') or {}).get('enabled'):
+                from .narrow_shift_validation import observe_narrow_selection
+                best_changed, stopped = observe_narrow_selection(control, metrics, update,
+                    relative_tolerance=cfg['narrow_shift'].get('clean_relative_tolerance', .02))
+            else:
+                best_changed, stopped = control.observe(metrics['selection_metric'], update)
+            if pending_prior_stage:
+                # The best checkpoint itself must contain the committed marker.
+                # Any failure below restores it before the exception handler saves.
+                stage_record['requires_validation_before_training'] = False
+                pending_prior_stage = False
+            atomic_json(run / 'validation' / f'update_{update:07d}.json',
+                        dict(global_update=update, **metrics, selection=control.state))
+            if best_changed:
+                save('best.pt', 'initial' if update == 0 else 'trained')
+            return metrics, stopped
+        except BaseException:
+            control.state = previous_selection
+            pending_prior_stage = previous_pending
+            if previous_pending:
+                stage_record['requires_validation_before_training'] = True
+            raise
 
     if saved is None:
         if v['mode'] != 'none':
@@ -546,7 +736,8 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
             # update can change its weights; do not invent a missing loss row.
             if (saved is not None and v['mode'] != 'none'
                     and control.state['last_validation_update'] != update
-                    and (update % t['val_every'] == 0 or update >= t['max_updates'])):
+                    and (pending_prior_stage or update % t['val_every'] == 0
+                         or update >= t['max_updates'])):
                 print(json.dumps(dict(event='resume_pending_validation',
                                       global_update=update)), flush=True)
                 _, stopped = validate()
@@ -569,6 +760,9 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                 boundary_scheduler = deepcopy(scheduler.state_dict()) if scheduler else None
                 boundary_update = update
                 boundary_totals = deepcopy(totals)
+                boundary_event_stats = deepcopy(train_bank._event_stats)
+                boundary_baseline_stats = deepcopy(baseline_stats)
+                boundary_pairing = deepcopy(pairing)
                 optimizer.zero_grad(set_to_none=True)
                 losses = []
                 task_count = 0
@@ -588,6 +782,37 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                             raise ValueError('Synthetic sampler changed the full-channel training schema')
                         loss, stats = backward(batch,
                             target_chunk_size=t['target_chunk_size'], loss_divisor=t['grad_accum_steps'])
+                        if pairing_enabled:
+                            refs = sampler.last_refs
+                            records = getattr(train_bank, 'last_event_records', [])
+                            if train_bank.events['enabled'] and len(records) != len(refs):
+                                raise RuntimeError('Event realization metadata is missing for a training episode')
+                            for index, ref in enumerate(refs):
+                                identity_ref = deepcopy(ref)
+                                identity_ref.update(lookback=L, horizon=H, channels=C)
+                                if cfg.get('conditional_events') is not None:
+                                    metadata = records[index]['metadata']
+                                    identity_ref.update(accepted_base=metadata['base_lineage_id'],
+                                        clean_base_sha256=metadata['clean_base_sha256'],
+                                        derived_trajectory_id=metadata['trajectory_id'])
+                                pairing['base_crop_sha256'] = advance_digest(pairing['base_crop_sha256'], identity_ref)
+                                if train_bank.events['enabled']:
+                                    pairing['event_realization_sha256'] = advance_digest(
+                                        pairing['event_realization_sha256'],
+                                        dict(ref=identity_ref, event=records[index]))
+                                pairing['episodes'] += 1
+                        if baseline_enabled:
+                            detail = getattr(model, 'last_seasonal_debug', None)
+                            if detail is None:
+                                raise RuntimeError('Enabled seasonal baseline did not produce training diagnostics')
+                            for key in ('episodes', 'episodes_with_active_periods', 'solve_failures',
+                                        'constant_residual_channels', 'residual_channels'):
+                                baseline_stats[key] += int(detail[key])
+                            for periods in detail['active_periods_hours']:
+                                for period in periods:
+                                    key = str(float(period))
+                                    counts = baseline_stats['active_period_counts']
+                                    counts[key] = counts.get(key, 0) + 1
                         if not math.isfinite(loss):
                             raise FloatingPointError('Nonfinite training loss')
                         losses.append(loss)
@@ -630,6 +855,9 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                     if scheduler:
                         scheduler.load_state_dict(boundary_scheduler)
                     sampler.load_state_dict(boundary_sampler)
+                    train_bank._event_stats = boundary_event_stats
+                    baseline_stats = boundary_baseline_stats
+                    pairing = boundary_pairing
                     restore_rng(boundary_rng)
                     optimizer.zero_grad(set_to_none=True)
                     update = boundary_update
@@ -660,6 +888,8 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                     print(json.dumps(row), flush=True)
                 if update % t['save_last_every'] == 0 or metrics or stopped or update == t['max_updates']:
                     save('last.pt')
+                if t.get('keep_checkpoints_every') and update % t['keep_checkpoints_every'] == 0:
+                    save(f'checkpoints/update_{update:07d}.pt')
                 if not backbone_trainable and state_digest(model.backbone) != backbone_before:
                     raise RuntimeError('Frozen pretrained PFN state changed')
                 if not features_trainable and state_digest(model.feature_generator) != features_before:
@@ -679,10 +909,10 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
         # committed accumulation boundary first; resume can finish its validation.
         save('last.pt', 'initial' if update == 0 else 'trained', stop_reason)
         validate()
-    save('last.pt', 'initial' if update == 0 else 'trained', stop_reason)
+    final_state = save('last.pt', 'initial' if update == 0 else 'trained', stop_reason)
     atomic_json(run / 'training_summary.json', dict(global_update=update, stop_reason=stop_reason,
         selection=control.state, validation_mode=v['mode'], provenance=provenance,
-        **identity, throughput={**totals, 'corpus_exposure': sampler.exposure_report()},
+        **identity, throughput=final_state['throughput'],
         runtime_seconds=previous_seconds + time.perf_counter() - started,
         max_runtime_hours=max_runtime_hours,
         invocation_runtime_seconds=time.perf_counter() - invocation_started,

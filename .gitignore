@@ -8,6 +8,15 @@ assets/checkpoints/*
 assets/synthetic/
 vendor/*
 runs/
-artifacts/tmux_transfer*/
+artifacts/
+/*.zip
+/*.png
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+.env
+.env.*
+!.env.example
 !**/.gitkeep
 .DS_Store

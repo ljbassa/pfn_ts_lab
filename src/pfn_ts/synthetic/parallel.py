@@ -20,7 +20,8 @@ import torch
 from ..backbones.registry import build_backbone
 from ..backbones.base import ScalarBackbone
 from .optimization import (_check_training_contract, _target_truth,
-                           _gradient_reports, full_target_backward)
+                           _gradient_reports, full_target_backward, training_loss_name,
+                           _loss_sum, _objective_label)
 
 
 def _array(tensor):
@@ -52,10 +53,11 @@ def _worker(connection, backbone_config, state, device_name, settings):
                 break
             if device.type == 'cuda':
                 torch.cuda.reset_peak_memory_stats(device)
-            xc, xq, normalized, truth, denominator, divisor, chunk_size, ranges = request
+            xc, xq, normalized, truth, baseline, loss_name, denominator, divisor, chunk_size, ranges = request
             leaves = tuple(torch.from_numpy(value).to(device).requires_grad_(True) for value in (xc, xq))
             normalized = torch.from_numpy(normalized).to(device)
             truth = torch.from_numpy(truth).to(device)
+            baseline = None if baseline is None else torch.from_numpy(baseline).to(device)
             for start, stop, prediction in backbone.iter_task_predictions(
                     leaves[0], normalized, leaves[1], task_chunk_size=chunk_size,
                     checkpoint_tasks=False, task_start=ranges[0][0], task_stop=ranges[-1][1]):
@@ -65,7 +67,8 @@ def _worker(connection, backbone_config, state, device_name, settings):
                     leaf.grad = None
                 if prediction.shape != truth[start:stop].shape:
                     raise RuntimeError('Scalar PFN output shape violates target-task contract')
-                chunk_sum = (prediction - truth[start:stop]).square().sum()
+                chunk_sum = _loss_sum(prediction, truth[start:stop], loss_name,
+                                      None if baseline is None else baseline[start:stop])
                 if not torch.isfinite(chunk_sum):
                     raise FloatingPointError(f'Non-finite parallel target loss at [{start},{stop})')
                 (chunk_sum / (denominator * divisor)).backward()
@@ -214,6 +217,7 @@ class TargetParallelExecutor:
             if not process.is_alive():
                 raise RuntimeError(f'Target worker {index + 1} exited with code {process.exitcode}')
         b, h, c = _check_training_contract(self.model, batch)
+        loss_name = training_loss_name(self.model)
         if batch.inputs.z_context.device != self.devices[0]:
             raise ValueError('Batch must be on the primary target device')
         if isinstance(target_chunk_size, bool) or int(target_chunk_size) != target_chunk_size or target_chunk_size < 1:
@@ -233,11 +237,14 @@ class TargetParallelExecutor:
             return loss, report
         self.model.backbone.check_task_batch(min(b * c, chunk_size), batch.inputs.z_context.shape[1])
         features, normalized, stats = self.model.make_features(batch.inputs)
+        labels, baseline_query = self.model.pfn_targets(normalized, batch.inputs)
         originals = (features.x_context, features.x_query)
         if not all(value.requires_grad for value in originals):
             raise RuntimeError('Temporal Xc/Xq detached before the two-stage VJP')
         leaves = tuple(value.detach().requires_grad_(True) for value in originals)
         truth = _target_truth(batch, stats)
+        baseline_tasks = (baseline_query.transpose(1, 2).reshape(b*c, h)
+                          if baseline_query is not None else None)
         denominator = b*h*c
         # Distribute whole canonical chunks in contiguous, balanced ranges.
         # Extra devices stay idle when a microbatch has fewer chunks than GPUs.
@@ -247,11 +254,13 @@ class TargetParallelExecutor:
         for size in sizes:
             partitions.append(ranges[cursor:cursor+size])
             cursor += size
-        payload = tuple(_array(value) for value in (*leaves, normalized, truth))
+        payload = tuple(_array(value) for value in (*leaves, labels, truth))
         pending = []
         for index, partition in enumerate(partitions[1:]):
             try:
-                self._connections[index].send((*payload, denominator, loss_divisor, chunk_size, partition))
+                self._connections[index].send((*payload,
+                    None if baseline_tasks is None else _array(baseline_tasks), loss_name,
+                    denominator, loss_divisor, chunk_size, partition))
             except (EOFError, OSError) as exc:
                 raise RuntimeError('Target worker connection closed unexpectedly') from exc
             # Each worker is drained independently while the primary computes;
@@ -259,11 +268,12 @@ class TargetParallelExecutor:
             pending.append(self._reader.submit(self._collect, index, partition))
         squared_error_sum = batch.target.new_zeros(())
         for start, stop, prediction in self.model.backbone.iter_task_predictions(
-                leaves[0], normalized.detach(), leaves[1], task_chunk_size=chunk_size,
+                leaves[0], labels.detach(), leaves[1], task_chunk_size=chunk_size,
                 checkpoint_tasks=False, task_stop=partitions[0][-1][1]):
             if prediction.shape != truth[start:stop].shape:
                 raise RuntimeError('Scalar PFN output shape violates target-task contract')
-            chunk_sum = (prediction - truth[start:stop]).square().sum()
+            chunk_sum = _loss_sum(prediction, truth[start:stop], loss_name,
+                                  None if baseline_tasks is None else baseline_tasks[start:stop])
             if not torch.isfinite(chunk_sum):
                 raise FloatingPointError(f'Non-finite full-target loss at task range [{start},{stop})')
             squared_error_sum.add_(chunk_sum.detach())
@@ -288,7 +298,7 @@ class TargetParallelExecutor:
         torch.autograd.backward(originals, gradients)
         modules, backbone = _gradient_reports(self.model, strict_temporal=True)
         return float(squared_error_sum/denominator), dict(
-            objective='context_normalized_mse', loss_divisor=float(loss_divisor),
+            objective=_objective_label(loss_name), loss_divisor=float(loss_divisor),
             batch_size=b, horizon=h, channels=c, feature_count=int(originals[0].shape[-1]),
             target_chunk_size=chunk_size, target_chunks=len(ranges), target_tasks=b*c,
             target_chunking_applied=True, output_mode='multi_output', scalar_task_core=True,

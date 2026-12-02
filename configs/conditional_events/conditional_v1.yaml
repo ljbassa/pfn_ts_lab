@@ -1,0 +1,30 @@
+# Independent study: the original event_seasonal_v1 suite is unchanged.
+includes:
+  - ../experiment/synthetic_continuous14_shape_calendar.yaml
+events:
+  enabled: false
+seasonal_residual:
+  enabled: false
+conditional_events:
+  version: conditional_event_v1
+  event_mode: conditional
+  seed: 20261125
+  clean_mode: original_unconditional
+  calibration_steps: 64
+  warmup_steps: 32
+  ema_beta: 0.8
+  theta_on: 1.0
+  theta_off: 0.25
+  delay_steps: 16
+  mechanism_proposals_per_base: 16
+  max_base_attempts: 8
+  load_window: 8
+  load_cap: 4.0
+  amplitude_base_scale: 1.0
+  amplitude_load_scale: 0.5
+  tau_steps: 32.0
+  suppression_gamma: 0.1
+validation:
+  event_panel:
+    enabled: true
+    seed: 910125
