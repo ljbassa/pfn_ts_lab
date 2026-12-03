@@ -568,12 +568,18 @@ class ExhaustiveSampler:
         self.bank, self.L, self.H = bank, int(L), int(H)
         self.families = bank_families(bank)
         self.stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
+        sampling_rng = getattr(bank, 'sampling_rng', None)
+        if callable(sampling_rng) and stride is None:
+            self.stride = 1
         self.inventory = bank.inventory(L, H, self.stride)
         self.counts = {f: self.inventory[f]['valid_windows'] for f in self.families}
         if independent_first_updates is not None and int(independent_first_updates) < 0:
             raise ValueError('Independent-first update budget must be >=0 or None')
         self.independent_first_updates = independent_first_updates
-        self.rng = np.random.default_rng(int(seed))
+        if callable(sampling_rng):
+            self.rng = sampling_rng(f'exhaustive/L/{self.L}/H/{self.H}', int(seed))
+        else:
+            self.rng = np.random.default_rng(int(seed))
         self.cursor = 0; self.epoch = 0; self.phase = None; self.order = None
         self._order_rng_state = None
         self.visited = {f: np.zeros(self.counts[f], dtype=np.bool_) for f in self.families}
@@ -700,12 +706,19 @@ class FixedValidation:
     def create(cls, bank, path, L, H, num_episodes=32, seed=910001, stride=None, noise=0.1):
         if bank.manifest['purpose'] != 'validation':
             raise ValueError('Fixed validation requires validation corpus')
-        stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
+        sampling_rng = getattr(bank, 'sampling_rng', None)
+        if stride is None and callable(sampling_rng):
+            stride = 1
+        else:
+            stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
         inv = bank.inventory(L, H, stride)
         families = bank_families(bank)
         counts = {f: inv[f]['valid_windows'] for f in families}
         allocation = validation_allocation(counts, num_episodes)
-        rng = np.random.default_rng(int(seed))
+        if callable(sampling_rng):
+            rng = sampling_rng(f'fixed-validation/L/{int(L)}/H/{int(H)}', int(seed))
+        else:
+            rng = np.random.default_rng(int(seed))
         refs = []
         for f in families:
             for index in rng.choice(counts[f], size=allocation[f], replace=False):

@@ -1,0 +1,51 @@
+# Fresh frontend + original frozen LimiX. Core NumPy prior includes exact GP.
+includes:
+  - synthetic_continuous14_shape_calendar.yaml
+profile_name: full40
+architecture_search_disclosure: >-
+  Earlier ETT experiments informed the inherited architecture. This run trains
+  and selects only on our independently implemented Chronos-2-style synthetic
+  reference. It does not reproduce Amazon's undisclosed pretraining distribution.
+prior:
+  name: chronos2_style
+  version: chronos2_style_v1
+  backend: numpy_reference
+  length: 1024
+  channels: 40
+  burn_in: 256
+  latent_count: 8
+  driver_calibration: burn_in
+  measurement_noise_std: 0.02
+  master_seed: 20261203
+  base_weights: {ar: 1, ets: 1, tsi: 1, kernel_synth_style: 1}
+  branch_weights: {instantaneous_linear: 5, instantaneous_mlp: 5, sequential_tcm: 7, sequential_rnn: 7}
+  tcm: {max_lag: 24, endogenous_l1_budget: 0.9, max_exogenous: 4}
+  rnn: {residual_gain: 0.5}
+  failure_policy: error
+  train_num_series: 35000
+  validation_num_series: 756
+  cache_size: 2
+data:
+  train_corpus: chronos2_style/train
+  validation_corpus: chronos2_style/validation
+  channels: 40
+  channel_mix: []
+  shape_schedule: independent
+  crop_stride: 1
+  independent_first_updates: 0
+  noise: 0.1
+run:
+  seed: 20261116
+  device: cuda:0
+  target_devices: [cuda:0, cuda:1, cuda:2]
+  output_dir: runs/synthetic/chronos2_style_calendar14_mixed
+policy:
+  mode: frozen
+  feature_mode: trainable
+training:
+  max_updates: 50000
+  loss_name: normalized_mse
+validation:
+  mode: synthetic
+  selection_source: synthetic
+  metric: context_normalized_mse

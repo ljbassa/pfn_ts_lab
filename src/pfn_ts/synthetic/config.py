@@ -53,7 +53,10 @@ def _config_defaults(config):
     """Fill overrideable defaults without consuming the legacy update alias."""
     config = deepcopy(config)
     if 'prior' in config:
-        from .apollopfn_corpus import validate_prior_selection
+        if isinstance(config['prior'], dict) and config['prior'].get('name') == 'chronos2_style':
+            from .chronos2_corpus import validate_prior_selection
+        else:
+            from .apollopfn_corpus import validate_prior_selection
         config['prior'] = validate_prior_selection(config['prior'])
     if config.get('conditional_events') is not None:
         from .conditional_events import validate_conditional_config
@@ -121,7 +124,10 @@ def validate_config(config):
         raise ValueError('Pass checkpoint initialization through --init-from, not YAML parent/init_from')
     d, t, v = config['data'], config['training'], config['validation']
     if 'prior' in config:
-        from .apollopfn_corpus import validate_compatibility
+        if isinstance(config['prior'], dict) and config['prior'].get('name') == 'chronos2_style':
+            from .chronos2_corpus import validate_compatibility
+        else:
+            from .apollopfn_corpus import validate_compatibility
         validate_compatibility(config)
     if 'training_target_projection' in config:
         from .conditional_mean_targets import validate_projection_compatibility

@@ -1,0 +1,17 @@
+# Local NumPy reference; these numeric distributions are our explicit choices.
+prior:
+  name: chronos2_style
+  version: chronos2_style_v1
+  backend: numpy_reference
+  length: 1024
+  channels: 40
+  burn_in: 256
+  latent_count: 8
+  driver_calibration: burn_in
+  measurement_noise_std: 0.02
+  master_seed: 20261203
+  base_weights: {ar: 1, ets: 1, tsi: 1, kernel_synth_style: 1}
+  branch_weights: {instantaneous_linear: 5, instantaneous_mlp: 5, sequential_tcm: 7, sequential_rnn: 7}
+  tcm: {max_lag: 24, endogenous_l1_budget: 0.9, max_exogenous: 4}
+  rnn: {residual_gain: 0.5}
+  failure_policy: error

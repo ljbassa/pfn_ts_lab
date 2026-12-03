@@ -108,7 +108,12 @@ class LengthMixtureSampler:
                                            for s in self.samplers.values()),
                          crop_stride=next(iter(self.samplers.values())).inventory[family]['crop_stride'])
             for family in self.families}
-        self.rng = np.random.default_rng(np.random.SeedSequence([int(seed), 0x4C454E]))
+        sampling_rng = getattr(bank, 'sampling_rng', None)
+        if callable(sampling_rng):
+            component = 'length-order/' + ','.join(_key(pair) for pair in self.pairs)
+            self.rng = sampling_rng(component, int(seed))
+        else:
+            self.rng = np.random.default_rng(np.random.SeedSequence([int(seed), 0x4C454E]))
         self.order, self.cursor, self.cycles = [], 0, 0
         self.channel_order = []
         self.block_lengths, self.block_channels, self.block_offsets = [], [], []
@@ -285,7 +290,11 @@ def _validation_refs(bank, pair, num_episodes, seed, stride):
     families = bank_families(bank)
     counts = {family: inventory[family]['valid_windows'] for family in families}
     allocation = validation_allocation(counts, num_episodes)
-    rng = np.random.default_rng(seed)
+    sampling_rng = getattr(bank, 'sampling_rng', None)
+    if callable(sampling_rng):
+        rng = sampling_rng(f'length-validation/L/{pair[0]}/H/{pair[1]}', int(seed))
+    else:
+        rng = np.random.default_rng(seed)
     refs = []
     for family in families:
         for index in rng.choice(counts[family], size=allocation[family], replace=False):
@@ -361,7 +370,10 @@ class LengthFixedValidation:
         if channel_mix:
             from .mixed import _channel_mix
             mix = _channel_mix(channel_mix, bank.channels)
-        stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
+        if stride is None and callable(getattr(bank, 'sampling_rng', None)):
+            stride = 1
+        else:
+            stride = stride if stride is not None else {'correlated': 8, 'independent': 1}
         refs = []
         for pair in pairs:
             pair_seed = _pair_seed(seed, pair)

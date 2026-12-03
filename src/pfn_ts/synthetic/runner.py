@@ -48,6 +48,7 @@ def _banks(cfg, run):
     allow_smoke = cfg.get('profile_name') == 'debug_smoke' and cfg.get('debug_smoke', False)
     d, v = cfg['data'], cfg['validation']
     apollo = (cfg.get('prior') or {}).get('name') == 'apollopfn_like'
+    chronos = (cfg.get('prior') or {}).get('name') == 'chronos2_style'
     calendar_start = d.get('calendar_start', DEFAULT_CALENDAR_START)
     time_mode = cfg['module'].get('time_feature_mode', 'relative')
     panel_options = v.get('event_panel') or {}
@@ -63,6 +64,9 @@ def _banks(cfg, run):
     if apollo:
         from .apollopfn_corpus import ApolloPFNCorpusBank
         bank_type = ApolloPFNCorpusBank
+    if chronos:
+        from .chronos2_corpus import Chronos2StyleCorpusBank
+        bank_type = Chronos2StyleCorpusBank
     if conditional is not None:
         from .conditional_corpus import ConditionalCorpusBank
         bank_type = ConditionalCorpusBank
@@ -78,6 +82,9 @@ def _banks(cfg, run):
     train_event_args = {'events': cfg.get('events')} if cfg.get('events') else {}
     if apollo:
         train_event_args = dict(prior=cfg['prior'], split='train',
+            diagnostics_path=run / 'prior_diagnostics' / 'train_systems.jsonl')
+    if chronos:
+        train_event_args = dict(prior=cfg['prior'], split='train', step_hours=d['time_step_hours'],
             diagnostics_path=run / 'prior_diagnostics' / 'train_systems.jsonl')
     if conditional is not None:
         train_event_args['conditional_events'] = conditional
@@ -120,6 +127,9 @@ def _banks(cfg, run):
         if apollo:
             val_kwargs = dict(prior=cfg['prior'], split='validation',
                 diagnostics_path=run / 'prior_diagnostics' / 'validation_systems.jsonl')
+        if chronos:
+            val_kwargs = dict(prior=cfg['prior'], split='validation', step_hours=d['time_step_hours'],
+                diagnostics_path=run / 'prior_diagnostics' / 'validation_systems.jsonl')
         if calendar_enabled:
             val_kwargs['calendar_coherent'] = calendar_coherent
         if conditional is not None:
@@ -148,6 +158,9 @@ def _banks(cfg, run):
         if apollo:
             from .apollopfn_corpus import validate_disjoint as validate_apollo_disjoint
             validate_apollo_disjoint(train_bank, val_bank)
+        elif chronos:
+            from .chronos2_corpus import validate_disjoint as validate_chronos_disjoint
+            validate_chronos_disjoint(train_bank, val_bank)
         else:
             validate_disjoint(train_bank, val_bank)
         if val_bank.channels != d['channels'] or val_bank.schema['step_hours'] != d['time_step_hours']:
@@ -185,8 +198,10 @@ def _banks(cfg, run):
                     fixed_validation_sha256=fixed.digest if fixed else None,
                     training_schema=dict(channels=d['channels'], lookback=d['lookback'],
                                          horizon=d['horizon'], time_step_hours=d['time_step_hours']))
-    if apollo:
+    if apollo or chronos:
         identity['training_schema']['prior'] = deepcopy(train_bank.schema['prior'])
+    if chronos:
+        identity['training_schema'].update(target_mode='all_channels', known_future_channels=[])
     if time_mode in ('running_calendar', 'continuous_calendar14'):
         identity['training_schema'].update(time_feature_mode=time_mode,
                                           time_feature_count=time_feature_dim(cfg['module']),
@@ -240,6 +255,12 @@ def _provenance(cfg, train_bank, val_bank):
             original_timepfn_corpus_files_unchanged=True,
             original_timepfn_trajectories_used_for_this_run=False,
             generator_metadata_given_to_model=False,
+            trajectory_diagnostics='prior_diagnostics/{train,validation}_{systems,episodes}.jsonl')
+    if (cfg.get('prior') or {}).get('name') == 'chronos2_style':
+        provenance.update(timepfn_prior_used=False, chronos2_style_prior=deepcopy(train_bank.manifest),
+            original_timepfn_and_apollo_corpus_files_unchanged=True,
+            official_chronos2_distribution_reproduction=False,
+            generator_metadata_given_to_model=False, target_mode='all_channels', known_future_channels=[],
             trajectory_diagnostics='prior_diagnostics/{train,validation}_{systems,episodes}.jsonl')
     if cfg['module'].get('time_feature_mode', 'relative') in ('running_calendar', 'continuous_calendar14'):
         provenance['synthetic_calendar'] = dict(
