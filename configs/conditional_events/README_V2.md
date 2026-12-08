@@ -65,7 +65,7 @@ Train/validation은 별도 corpus/seed다. 추가로 log-tau 4칸 × delay 4칸 
 
 혼합 실험에서 이 opt-in을 켜면 clean 50%와 shock/shift/suppression/observed hold/global hold **각 10%**의 quota를 사용한다. 20개 accepted episode의 완전한 cycle은 10/2/2/2/2/2이며, clean의 underlying family는 다섯 family 중 각 20%로 선택한다. `family`를 고정한 별도 진단은 clean 50%/선택 family 50%를 사용한다. Global hold는 무작위 측정 중단에 대한 실험이며, 관측 원인으로 onset·release를 식별하는 다른 conditional event의 timing 진단과 구분한다.
 
-새 설정 파일을 만들어 opt-in하고 기존 실험과 다른 output root를 사용한다. 아래는 `configs/conditional_events/my_global_hold.yaml`의 예다.
+바로 선택할 수 있는 [conditional_v2_global_hold_shape_mse.yaml](conditional_v2_global_hold_shape_mse.yaml)은 기존 길이·채널 혼합과 normalized MSE를 상속하고, global hold를 처음부터 켠 새 run을 50,000 update까지 학습하는 설정이다. 기존 run과 다른 output root를 사용한다. 사용자 설정이 필요하면 아래처럼 별도 `configs/conditional_events/my_global_hold.yaml`을 만들 수도 있다.
 
 ```yaml
 includes:
@@ -93,9 +93,10 @@ DEVICE=cuda:4  # 실행 전 사용 가능한 GPU인지 확인하고 변경한다
 python scripts/run_conditional_events_v2.py --stage inspect --mode conditional_v2
 python scripts/run_conditional_events_v2.py --stage preflight --mode conditional_v2 --num-trajectories 50
 
-# 위에서 별도로 작성한 global hold 설정 확인. 기본 v2 실험 경로와 분리한다.
+# 저장소에 포함된 global hold 설정 확인. 기본 v2 실험 경로와 분리한다.
 python scripts/run_conditional_events_v2.py --stage inspect --mode conditional_v2 \
-  --config configs/conditional_events/my_global_hold.yaml --output-root runs/conditional_events_global_hold
+  --config configs/conditional_events/conditional_v2_global_hold_shape_mse.yaml \
+  --profile full --output-root runs/conditional_events_global_hold
 
 # 정식 학습 대신 2-update smoke. 한 mode만 실행한다.
 python scripts/run_conditional_events_v2.py --stage smoke --mode conditional_v2 --device "$DEVICE"
@@ -115,7 +116,7 @@ python scripts/run_conditional_events_v2.py --stage evaluate --profile proxy --m
 
 `parameter_randomization_only`는 **v2 clock/recurrent renderer를 유지하고 normal carrier만 끄는** 제한된 ablation이다. V1의 단일-event 필터까지 유지한 순수 parameter-only 대조군으로 해석하면 안 된다. V2와 이 ablation은 시스템 파라미터, base, 관측 noise와 quota 선택을 공유한다. 이 둘의 비교는 carrier 효과를 분리한다.
 
-`--profile full`은 기존 1,000,000 update 설정을 사용하며 별도 namespace에 저장한다. Proxy를 full로 바꿔 같은 run을 재개하지 않는다. 긴 full run을 시간 제한으로 나누려면 처음부터 full profile을 선택하고 `--max-runtime-hours`를 사용한다. 명시적인 GPU 지정은 예를 들어 `--device cuda:4`, CPU는 `--cpu-core 1`이다. 현재 점유 상태를 다시 확인한 뒤 정한다.
+`--profile full`은 선택한 설정의 update budget을 유지하며 별도 namespace에 저장한다. 기본 `conditional_v2.yaml`은 1,000,000 updates, `conditional_v2_global_hold_shape_mse.yaml`은 50,000 updates다. Proxy를 full로 바꿔 같은 run을 재개하지 않는다. 긴 full run을 시간 제한으로 나누려면 처음부터 full profile을 선택하고 `--max-runtime-hours`를 사용한다. 명시적인 GPU 지정은 예를 들어 `--device cuda:4`, CPU는 `--cpu-core 1`이다. 현재 점유 상태를 다시 확인한 뒤 정한다.
 
 ## 검증과 남은 실험 범위
 

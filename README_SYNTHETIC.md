@@ -4,9 +4,60 @@
 
 The canonical `src/pfn_ts/synthetic/` package implements this synthetic training entry point. It replaces the previous default continuation package; existing continuation loaders are retained under `synthetic/legacy/`. By default it initializes the temporal encoder, channel interaction block, time-query cross-attention block and shared projection from the architecture configuration and seed, and loads the original pretrained tabular PFN manifest. Explicit `--init-from` supports selective weight transfer with matching module architecture and a new training policy; `--resume` retains exact same-run optimizer/sampler/RNG continuation. Source normalization statistics are never imported into model inputs. Real-trained parents require an explicit non-strict configuration and retain their exposure provenance.
 
-An independent [ApolloPFN-inspired prototype prior](docs/APOLLOPFN_PRIOR.md) is
-available through `prior.name: apollopfn_like`. It retains the existing calendar14
-model, context-only normalization and trainer; omitting `prior` preserves GP/LMC.
+## Select a synthetic prior
+
+The existing trainer supports the following generators and opt-in event paths.
+All reuse the calendar14 frontend, context-only normalization, prediction backbone
+and shared training/resume interface. Select the matching configuration; the
+source corpus files remain unchanged.
+
+| Selection | Configuration / interface | Details |
+| --- | --- | --- |
+| Original TimePFN GP/LMC | [Mixed-length clean config](configs/experiment/synthetic_continuous14_shape_calendar.yaml); omit `prior` or use `prior.name: legacy` | Existing imported corpus, C7/16/24/40 and L96/192/336/512 mixtures |
+| ApolloPFN-inspired | [Apollo config](configs/experiment/synthetic_apollopfn_like_shape_calendar.yaml), `prior.name: apollopfn_like` | Local prototype; [generator and commands](docs/APOLLOPFN_PRIOR.md) |
+| Chronos-2-style | [Chronos config](configs/experiment/synthetic_chronos2_style_calendar14_mixed.yaml), `prior.name: chronos2_style` | Local reference; [generator and commands](docs/CHRONOS2_STYLE_IMPLEMENTATION_REPORT.md) |
+| Random events | [A/B/C/D launcher](configs/ablations/README.md), event enabled in arms B/D | Events overlay the original corpus; seasonal residual is a separate model option |
+| Conditional events v1 | [v1 config](configs/conditional_events/conditional_v1.yaml) | [v1 launcher and commands](configs/conditional_events/README.md) |
+| Conditional events v2 | [v2 mixed-length MSE config](configs/conditional_events/conditional_v2_shape_mse.yaml) | [v2 launcher and commands](configs/conditional_events/README_V2.md) |
+| Conditional v2 + global hold | [Global-hold MSE config](configs/conditional_events/conditional_v2_global_hold_shape_mse.yaml) | Clean 50%, five event families 10% each, random all-channel hold for 4–64 steps |
+
+Apollo and Chronos are independently implemented inspired/reference generators,
+not the upstream models or verified reproductions of their pretraining recipes.
+The current Chronos training adapter uses all C40 channels and rejects
+`data.channel_mix`; its length mixture remains enabled. Conditional v2 requires
+at least three visible channels and its clean episodes include a normal carrier
+and quiet-window selection, so they differ from original GP/LMC clean episodes.
+
+After preparing the dependencies, original PFN assets and any required imported
+corpus as described below, check the selected configuration without training:
+
+```bash
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 BLIS_NUM_THREADS=1
+CPU_CORE=0  # Choose one CPU core allowed on this host.
+CFG=configs/experiment/synthetic_chronos2_style_calendar14_mixed.yaml
+taskset -c "$CPU_CORE" python scripts/synthetic_experiments.py check-config --config "$CFG"
+```
+
+For a new run, select an available GPU and a new output directory. This example
+uses one visible GPU; a multi-GPU run must list its logical `--target-devices`
+and use an appropriately bounded CPU affinity.
+
+```bash
+GPU_INDEX=4  # Check GPU availability and choose an authorized device.
+CUDA_VISIBLE_DEVICES="$GPU_INDEX" taskset -c "$CPU_CORE" \
+  python -u scripts/synthetic_experiments.py train --config "$CFG" \
+  --run runs/synthetic/my_selected_prior --device cuda:0 --target-devices cuda:0 \
+  --max-updates 50000
+```
+
+Keep the prior and configuration fixed for exact same-run `--resume`. The
+global-hold preset enables that event from the start of a **new** run. Adding
+global hold to an existing v2 checkpoint uses the guarded prior-stage transition
+documented in the v2 guide; changing YAML during ordinary resume is rejected.
+
+Datasets, pretrained weights, checkpoints and generated experiment outputs are
+external assets; see the preparation steps below and the linked generator guides.
 
 ## Event priors and seasonal residuals
 

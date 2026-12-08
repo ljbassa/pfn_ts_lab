@@ -1,0 +1,12 @@
+# Fresh mixed-length conditional-v2 run with global hold enabled from update 0.
+# Inherits C7/16/24/40, L96/192/336/512 -> H96 and the existing normalized MSE.
+# This is a new-run preset, not a conversion of an existing checkpoint.
+includes:
+  - conditional_v2_shape_mse.yaml
+training:
+  max_updates: 50000
+conditional_events:
+  global_hold:
+    enabled: true
+    duration_range: [4, 64]
+    onset_probability: 0.0078125  # 1/128; independent of the conditional driver
