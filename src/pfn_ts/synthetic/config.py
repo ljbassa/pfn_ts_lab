@@ -11,6 +11,7 @@ import yaml
 from ..config import merge, validate_calendar_timezone
 from ..data.calendar import DEFAULT_CALENDAR_START
 from ..modules.time import time_feature_dim, validate_time_feature_config
+from ..modules.temporal import temporal_config
 from .lengths import resolve_length_pairs
 
 PROTOCOL = 'pfn-ts-synthetic-fresh-full160-v1'
@@ -52,6 +53,8 @@ def apply_overrides(config, overrides=()):
 def _config_defaults(config):
     """Fill overrideable defaults without consuming the legacy update alias."""
     config = deepcopy(config)
+    if 'module' in config:
+        config['module'] = temporal_config(config['module'])
     if 'prior' in config:
         if isinstance(config['prior'], dict) and config['prior'].get('name') == 'chronos2_style':
             from .chronos2_corpus import validate_prior_selection
@@ -187,8 +190,8 @@ def validate_config(config):
             raise ValueError('Calendar-coherent pilots retain the existing normalized MSE')
     variable_lengths = d.get('length_mode', 'fixed') != 'fixed'
     schedule = d.get('shape_schedule', 'independent')
-    if schedule not in ('independent', 'balanced_cartesian'):
-        raise ValueError('data.shape_schedule must be independent or balanced_cartesian')
+    if schedule not in ('independent', 'balanced_cartesian', 'balanced_cartesian_update'):
+        raise ValueError('Unknown data.shape_schedule')
     from .calendar_shift import validate_calendar_shift
     calendar_shift = validate_calendar_shift(d.get('calendar_shift'))
     if calendar_shift['enabled'] and config['module'].get('time_feature_mode') != 'continuous_calendar14':
@@ -246,7 +249,7 @@ def validate_config(config):
             raise ValueError('Channel subsets require the explicit mixed_channels profile')
         if t['grad_accum_steps'] % len(channel_mix):
             raise ValueError('Mixed training requires grad_accum_steps to be a multiple of len(channel_mix)')
-    if schedule == 'balanced_cartesian':
+    if schedule in ('balanced_cartesian', 'balanced_cartesian_update'):
         if (not variable_lengths or len(length_pairs) != len(channel_mix) or len(channel_mix) < 2
                 or len({L for L, _ in length_pairs}) != len(length_pairs)):
             raise ValueError('balanced_cartesian requires equally many distinct context lengths and channel counts')

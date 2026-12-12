@@ -73,6 +73,7 @@ class LengthMixtureSampler:
     Optional channel mixtures are balanced independently within every length by
     default. balanced_cartesian instead pairs equally many lengths/channel counts
     so each cycle visits every length and width, and N cycles cover all N*N pairs.
+    balanced_cartesian_update holds each shape for the whole optimizer update.
     """
     FORMAT = 'pfn-ts-length-mixture-sampler-v1'
     BALANCED_FORMAT = 'pfn-ts-length-mixture-sampler-v2'
@@ -82,10 +83,12 @@ class LengthMixtureSampler:
         self.bank, self.pairs = bank, _pairs(pairs)
         self.families = bank_families(bank)
         self.channel_mix = list(channel_mix or [])
-        if shape_schedule not in ('independent', 'balanced_cartesian'):
-            raise ValueError('shape_schedule must be independent or balanced_cartesian')
+        if shape_schedule not in ('independent', 'balanced_cartesian', 'balanced_cartesian_update'):
+            raise ValueError('Unknown shape_schedule')
         self.shape_schedule = shape_schedule
-        self.balanced = shape_schedule == 'balanced_cartesian'
+        self.balanced = shape_schedule in ('balanced_cartesian', 'balanced_cartesian_update')
+        self.shape_update = None
+        self.update_system_indices = {}
         if self.balanced and (len(self.channel_mix) != len(self.pairs) or len(self.pairs) < 2
                               or len({pair[0] for pair in self.pairs}) != len(self.pairs)):
             raise ValueError('balanced_cartesian requires equally many distinct context lengths and channel counts')
@@ -126,7 +129,9 @@ class LengthMixtureSampler:
         _positive_integer(batch_size, 'batch_size')
         if not math.isfinite(noise) or noise < 0:
             raise ValueError('Noise must be finite/nonnegative')
-        if self.cursor == len(self.order):
+        repeat_shape = (self.shape_schedule == 'balanced_cartesian_update'
+                        and self.shape_update == global_update)
+        if not repeat_shape and self.cursor == len(self.order):
             if self.balanced:
                 # A Latin square gives every L and C once per cycle, and every
                 # (L,C) exactly once per N-cycle supercycle. Random permutations
@@ -148,9 +153,18 @@ class LengthMixtureSampler:
                 self.order = self.rng.permutation(len(self.pairs)).tolist()
             self.cursor = 0
             self.cycles += 1
-        pair = self.pairs[self.order[self.cursor]]
-        options = {'channels': self.channel_order[self.cursor]} if self.balanced else {}
-        self.cursor += 1
+        index = self.cursor - 1 if repeat_shape else self.cursor
+        pair = self.pairs[self.order[index]]
+        options = {'channels': self.channel_order[index]} if self.balanced else {}
+        if not repeat_shape:
+            self.cursor += 1
+            self.shape_update = global_update
+            self.update_system_indices = {}
+        if (self.shape_schedule == 'balanced_cartesian_update'
+                and getattr(self.bank, 'conditional', {}).get('version') == 'conditional_v2'
+                and getattr(self.bank, 'conditional', {}).get('sampling') == 'natural'
+                and callable(getattr(self.bank, 'system_count', None))):
+            options['system_index_selector'] = self._next_system_index
         key = _key(pair)
         sampler = self.samplers[key]
         batch = sampler.batch(batch_size, global_update, noise, **options)
@@ -158,6 +172,17 @@ class LengthMixtureSampler:
         self.batch_counts[key] += 1
         self.episode_counts[key] += batch_size
         return batch
+
+    def _next_system_index(self, ref):
+        # Uniform systems without replacement within an update. No event-kind
+        # or event-occurrence filtering, quotas, or extra loss weights.
+        used = self.update_system_indices.setdefault(ref['family'], [])
+        available = np.setdiff1d(np.arange(self.bank.system_count(ref['family'])), used)
+        if not len(available):
+            raise ValueError('Not enough distinct conditional systems for one optimizer update')
+        selected = int(self.rng.choice(available))
+        used.append(selected)
+        return selected
 
     def state_dict(self):
         state = dict(format=self.BALANCED_FORMAT if self.balanced else self.FORMAT, bank_digest=self.bank.digest,
@@ -173,6 +198,9 @@ class LengthMixtureSampler:
                          block_lengths=list(self.block_lengths), block_channels=list(self.block_channels),
                          block_offsets=list(self.block_offsets), block_cursor=self.block_cursor,
                          supercycles=self.supercycles)
+        if self.shape_schedule == 'balanced_cartesian_update':
+            state['shape_update'] = self.shape_update
+            state['update_system_indices'] = deepcopy(self.update_system_indices)
         return state
 
     def load_state_dict(self, state):
@@ -182,6 +210,9 @@ class LengthMixtureSampler:
                 or state.get('channel_mix') != self.channel_mix
                 or state.get('shape_schedule', 'independent') != self.shape_schedule):
             raise ValueError('Length sampler resume changed length_pairs, channel_mix, shape_schedule, or corpus')
+        if self.shape_schedule == 'balanced_cartesian_update':
+            self.shape_update = state['shape_update']
+            self.update_system_indices = deepcopy(state['update_system_indices'])
         order, cursor = state['order'], state['cursor']
         if ((order and sorted(order) != list(range(len(self.pairs))))
                 or isinstance(cursor, bool) or not isinstance(cursor, int)
@@ -263,6 +294,8 @@ class LengthMixtureSampler:
                       episodes_per_length_pair=deepcopy(self.episode_counts),
                       length_cycle=self.cycles, length_cycle_cursor=self.cursor,
                       windows_include_length_pair=True, source_corpus_unchanged=True)
+        if self.shape_schedule == 'balanced_cartesian_update':
+            report['length_sampling'] = 'shuffled balanced update cycles; fixed shape within accumulation'
         if self.channel_mix:
             report.update(channel_mix=self.channel_mix.copy(), all_selected_targets_per_episode=True,
                           all_source_channels_per_episode=False,

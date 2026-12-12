@@ -1,0 +1,18 @@
+# One common held-out panel for no-RoPE/RoPE and time-embedding comparisons.
+# Build once and transfer panel.pt: evaluation consumes the saved tensors,
+# rather than regenerating cases from each model's training configuration.
+includes:
+  - ../conditional_events/conditional_v2_global_hold_shape_mse.yaml
+conditional_events:
+  sampling: natural
+  split: holdout
+  seed: 910125
+validation:
+  mode: synthetic
+  selection_source: synthetic
+  num_episodes: 8  # per (L,C): 128 natural + 768 stratified diagnostic cases
+  fixed_seed: 910116
+  noise: 0.1
+  event_panel:
+    enabled: true
+    seed: 910125

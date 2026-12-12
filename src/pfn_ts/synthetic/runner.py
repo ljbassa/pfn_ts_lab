@@ -528,6 +528,15 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
         pending_prior_stage_validation(saved, cfg, identity)
     seed_all(cfg['run']['seed'], cfg['run']['deterministic'])
     model = TemporalPFN(cfg).to(cfg['run']['device'])
+    print(json.dumps(dict(event='temporal_attention_config',
+        temporal_rope=cfg['module']['temporal_rope'],
+        temporal_rope_base=cfg['module']['temporal_rope_base'],
+        temporal_rope_positions='context token indices 0..L-1 shared across columns',
+        temporal_time_embedding=cfg['module']['temporal_time_embedding'],
+        time_feature_mode=cfg['module'].get('time_feature_mode', 'relative'),
+        cross_attention_time_query=True, pfn_time_features=True,
+        initialization='resume' if saved else 'init_from' if parent else 'fresh',
+        target_devices=cfg['run']['target_devices'])), flush=True)
     model._fresh_real_validation_manifest = identity['real_validation_manifest']
     if model.backbone.debug_only and not (cfg['training']['allow_debug_backbone'] and cfg.get('debug_smoke')):
         raise ValueError('debug_ridge is not a PFN; requires explicitly labeled debug_smoke')
@@ -871,6 +880,9 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
                             if (sorted(map(tuple, length_pairs[start:start + cycle_size])) != sorted(pairs)
                                     or sorted(channel_counts[start:start + cycle_size]) != sorted(d['channel_mix'])):
                                 raise ValueError('Accumulation cycle must include each configured L and C exactly once')
+                    elif d.get('shape_schedule') == 'balanced_cartesian_update':
+                        if len(set(map(tuple, length_pairs))) != 1 or len(set(channel_counts)) != 1:
+                            raise ValueError('All accumulation microbatches must use the same (L,H,C)')
                     gradients = gradient_summary(model)
                     # Some PFNs also own unused classification heads. Unused
                     # parameters are valid; every gradient that exists must be finite.

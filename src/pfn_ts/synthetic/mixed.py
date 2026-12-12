@@ -77,7 +77,8 @@ class MixedChannelSampler:
             bank.manifest['families'].get('independent', {}).get('original_rows', 0), dtype=np.bool_)
         self.last_refs = []
 
-    def batch(self, batch_size=1, global_update=0, noise=0.1, *, channels=None):
+    def batch(self, batch_size=1, global_update=0, noise=0.1, *, channels=None,
+              system_index_selector=None):
         _positive_integer(batch_size, 'batch_size')
         if not math.isfinite(noise) or noise < 0:
             raise ValueError('Noise must be finite/nonnegative')
@@ -98,7 +99,8 @@ class MixedChannelSampler:
         # The selected channels define the event prior's episode width.
         indices = [np.sort(self.rng.choice(self.bank.channels, channels, replace=False)).tolist()
                    for _ in range(batch_size)]
-        full = self.base.batch(batch_size, global_update, noise, event_channel_indices=indices)
+        full = self.base.batch(batch_size, global_update, noise, event_channel_indices=indices,
+                               system_index_selector=system_index_selector)
         result = _select_channels(full, indices)
         self.last_refs = [dict(ref, channels=channels, channel_indices=selected)
                           for ref, selected in zip(self.base.last_refs, indices)]
