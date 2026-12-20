@@ -8,6 +8,7 @@ import yaml
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .modules.time import validate_time_feature_config
+from .modules.temporal import temporal_config
 
 
 def validate_calendar_timezone(timezone) -> None:
@@ -57,6 +58,8 @@ def validate_backbone_policy(cfg: dict) -> None:
 def with_defaults(config: dict) -> dict:
     """Normalize optional additions when reading both old and new run configs."""
     cfg=deepcopy(config)
+    if 'module' in cfg:
+        cfg['module']=temporal_config(cfg['module'])
     cfg.get('data',{}).setdefault('calendar_timezone',None)
     cfg.get('policy',{}).setdefault('feature_mode','trainable')
     backbone_defaults(cfg.get('backbone', {}))
@@ -164,6 +167,7 @@ def validate(c: dict) -> None:
     if c['module']['d_model'] % c['module']['n_heads']:
         raise ValueError('d_model must be divisible by n_heads')
     validate_time_feature_config(c['module'])
+    temporal_config(c['module'])
 
 
 def canonical(c: dict) -> str:

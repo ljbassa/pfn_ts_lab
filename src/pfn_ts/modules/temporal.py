@@ -5,7 +5,80 @@ from dataclasses import dataclass
 import math
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 from .time import ContinuousCalendarTimeFeatures, RunningCalendarTimeFeatures, build_time_features
+
+
+def temporal_config(cfg):
+    """Normalize opt-in settings, including configs from older checkpoints."""
+    cfg = dict(cfg)
+    cfg.setdefault('temporal_rope', False)
+    cfg.setdefault('temporal_rope_base', 10000.0)
+    cfg.setdefault('temporal_time_embedding', True)
+    for key in ('temporal_rope', 'temporal_time_embedding'):
+        if type(cfg[key]) is not bool:
+            raise ValueError(f'module.{key} must be a boolean')
+    base = cfg['temporal_rope_base']
+    if isinstance(base, bool) or not isinstance(base, (float, int)) or not math.isfinite(base) or base <= 0:
+        raise ValueError('module.temporal_rope_base must be finite and positive')
+    if cfg['temporal_rope'] and (cfg['d_model'] // cfg['n_heads']) % 2:
+        raise ValueError('Temporal RoPE requires an even head dimension')
+    return cfg
+
+
+class RotaryTemporalEncoderLayer(nn.TransformerEncoderLayer):
+    """Same weights/norm/FFN as the legacy layer; rotate only projected Q/K."""
+
+    def __init__(self, *args, rope_base=10000.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.rope_base = rope_base
+
+    def _rotate(self, x):
+        # [B*C, heads, L, head_dim]: positions are token indices, shared by
+        # every column, independent of B/C and never normalized by context L.
+        length, width = x.shape[-2:]
+        frequency = self.rope_base ** (-torch.arange(0, width, 2, device=x.device, dtype=torch.float32) / width)
+        angle = torch.arange(length, device=x.device, dtype=torch.float32)[:, None] * frequency
+        cos, sin = angle.cos().to(x.dtype), angle.sin().to(x.dtype)
+        even, odd = x[..., 0::2], x[..., 1::2]
+        return torch.stack((even * cos - odd * sin, even * sin + odd * cos), dim=-1).flatten(-2)
+
+    def _sa_block(self, x, attn_mask, key_padding_mask, is_causal=False):
+        batch, length, width = x.shape
+        heads = self.self_attn.num_heads
+        q, k, v = F.linear(x, self.self_attn.in_proj_weight, self.self_attn.in_proj_bias).chunk(3, dim=-1)
+        q, k, v = [t.reshape(batch, length, heads, width // heads).transpose(1, 2) for t in (q, k, v)]
+        q, k = self._rotate(q), self._rotate(k)
+        mask = attn_mask
+        if mask is not None and mask.ndim == 3:
+            mask = mask.reshape(batch, heads, length, length)
+        if mask is not None and mask.dtype == torch.bool:
+            mask = torch.zeros_like(mask, dtype=x.dtype).masked_fill(mask, float('-inf'))
+        if key_padding_mask is not None:
+            padding = key_padding_mask[:, None, None, :]
+            if padding.dtype == torch.bool:
+                padding = torch.zeros_like(padding, dtype=x.dtype).masked_fill(padding, float('-inf'))
+            mask = padding if mask is None else mask + padding
+        if is_causal and mask is not None:
+            causal = torch.ones(length, length, device=x.device, dtype=torch.bool).triu(1)
+            mask = mask.masked_fill(causal, float('-inf'))
+        h = F.scaled_dot_product_attention(q, k, v, attn_mask=mask,
+            dropout_p=self.self_attn.dropout if self.training else 0.0,
+            is_causal=is_causal and mask is None)
+        h = h.transpose(1, 2).contiguous().reshape(batch, length, width)
+        return self.dropout1(self.self_attn.out_proj(h))
+
+    def forward(self, src, src_mask=None, src_key_padding_mask=None, is_causal=False):
+        # Explicit residual path prevents eval's fused encoder fastpath from
+        # bypassing the rotary _sa_block. Both paths keep the original pre/post LN.
+        x = src
+        if self.norm_first:
+            x = x + self._sa_block(self.norm1(x), src_mask, src_key_padding_mask, is_causal)
+            x = x + self._ff_block(self.norm2(x))
+        else:
+            x = self.norm1(x + self._sa_block(x, src_mask, src_key_padding_mask, is_causal))
+            x = self.norm2(x + self._ff_block(x))
+        return x
 
 
 @dataclass
@@ -66,6 +139,9 @@ class ChannelInteractionBlock(nn.Module):
 class TemporalFeatureGenerator(nn.Module):
     def __init__(self,cfg: dict):
         super().__init__()
+        cfg=temporal_config(cfg)
+        self.temporal_rope=cfg['temporal_rope']
+        self.temporal_time_embedding=cfg['temporal_time_embedding']
         D=cfg['d_model']; A=cfg['n_heads']
         self.time=build_time_features(cfg)
         self.embedding_fusion = cfg.get('embedding_fusion', 'add')
@@ -83,18 +159,24 @@ class TemporalFeatureGenerator(nn.Module):
                 layer.weight = nn.Parameter(layer.weight.detach()[rows].clone())
                 layer.bias = nn.Parameter(layer.bias.detach()[rows].clone())
                 layer.out_features = D//2
-        # One encoder block: pre-LN time self-attention + D -> 4D -> D FFN.
-        # D is the embedding width; A is the number of heads (width D/A each).
+        if not self.temporal_time_embedding:
+            # Keep checkpoint keys but exclude this inactive bank from Adam.
+            self.time_embedding.requires_grad_(False)
+
         def time_layer():
-            return nn.TransformerEncoderLayer(D, A, dim_feedforward=4*D,
-                dropout=cfg['dropout'], activation='gelu', batch_first=True, norm_first=True)
+            layer_cls = RotaryTemporalEncoderLayer if self.temporal_rope else nn.TransformerEncoderLayer
+            kwargs = {'rope_base': cfg['temporal_rope_base']} if self.temporal_rope else {}
+            return layer_cls(D, A, dim_feedforward=4*D, dropout=cfg['dropout'],
+                             activation='gelu', batch_first=True, norm_first=True, **kwargs)
+
         # n_layers independent copies of this block, preserving [B*C,L,D].
         self.temporal=nn.TransformerEncoder(time_layer(),cfg['n_layers'],enable_nested_tensor=False)
         self.cross_attention=TimeQueryAttention(self.time.out_dim,D,A)
         # Shared across C; NOT shared with a PFN encoder/decoder.
         # No bias: a time-constant bias is removed by contextual feature normalization anyway.
         self.projection=nn.Linear(D,cfg['features_per_variable'],bias=False)
-        self.channel_interaction = ChannelInteractionBlock(D, A, cfg["dropout"])
+        self.channel_interaction = (ChannelInteractionBlock(D, A, cfg['dropout'])
+                                    if cfg.get('channel_attention', True) else nn.Identity())
         # Initialize the extra block last to preserve the baseline's shared weights.
         post_feature_temporal = cfg.get('post_feature_temporal', False)
         if type(post_feature_temporal) is not bool:
@@ -122,12 +204,16 @@ class TemporalFeatureGenerator(nn.Module):
         # bounded 14D basis goes directly into embedding/query projections.
         learned_psi=(torch.nn.functional.layer_norm(psi,(psi.shape[-1],))
                      if isinstance(self.time,RunningCalendarTimeFeatures) else psi)
-        values = self.value_embedding(z_context.unsqueeze(-1))
-        calendar = self.time_embedding(learned_psi[:, :L])[:, :, None, :]
-        if self.embedding_fusion == 'concat':
-            e = torch.cat((values, calendar.expand_as(values)), dim=-1)
-        else:
-            e = values + calendar
+        e = self.value_embedding(z_context.unsqueeze(-1))
+        if self.temporal_time_embedding:
+            calendar = self.time_embedding(learned_psi[:, :L])[:, :, None, :]
+            if self.embedding_fusion == 'concat':
+                e = torch.cat((e, calendar.expand_as(e)), dim=-1)
+            else:
+                e = e + calendar
+        elif self.embedding_fusion == 'concat':
+            # Retain the full input width when ablating the calendar half.
+            e = torch.cat((e, torch.zeros_like(e)), dim=-1)
         D=e.shape[-1]
         # Each variable is a separate length-L sequence. Attention runs across
         # observed times, not across C. All variables share encoder parameters.

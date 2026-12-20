@@ -609,11 +609,14 @@ class ExhaustiveSampler:
         else:
             self.order = self.rng.permutation(self._size(phase))
 
-    def batch(self, batch_size=1, global_update=0, noise=0.1, *, event_channel_indices=None):
-        refs = self.draw_refs(batch_size, global_update, event_channel_indices=event_channel_indices)
+    def batch(self, batch_size=1, global_update=0, noise=0.1, *, event_channel_indices=None,
+              system_index_selector=None):
+        refs = self.draw_refs(batch_size, global_update, event_channel_indices=event_channel_indices,
+                              system_index_selector=system_index_selector)
         return self.bank.batch(refs, self.L, self.H, noise)
 
-    def draw_refs(self, batch_size, global_update, *, event_channel_indices=None):
+    def draw_refs(self, batch_size, global_update, *, event_channel_indices=None,
+                  system_index_selector=None):
         if batch_size < 1:
             raise ValueError('batch_size must be positive')
         phase = self._mode(global_update)
@@ -638,6 +641,9 @@ class ExhaustiveSampler:
                 raise ValueError('Event channel subsets must match batch size')
             for ref, indices in zip(refs, event_channel_indices):
                 ref['channel_indices'] = list(indices)
+        if system_index_selector is not None:
+            for ref in refs:
+                ref['system_index'] = system_index_selector(ref)
         self.last_refs = refs
         return refs
 

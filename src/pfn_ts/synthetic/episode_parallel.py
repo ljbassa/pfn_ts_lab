@@ -17,6 +17,7 @@ from ..engine.checkpoints import capture_rng, restore_rng
 from ..engine.repro import atomic_json, seed_all, state_digest
 from ..model import TemporalPFN
 from . import checkpoints
+from .config import normalize_config
 from .conditional_v2_corpus import ConditionalV2CorpusBank
 from .corpus import CorpusBank
 from .episode_prior import EpisodePlan
@@ -190,7 +191,7 @@ def _train(cfg, run, validation_path, resume, schedules, unfreeze_after,
         _log(status='initializing', run=str(run), device=str(device),
              validation_manifest=str(validation_path), smoke=smoke)
     state = checkpoints.read(resume) if resume else None
-    if state and state['config'] != cfg:
+    if state and normalize_config(state['config']) != cfg:
         raise ValueError('Resume requires the original training configuration and validation manifest')
     update = state['global_update'] if state else 0
     if update > t['max_updates']:
