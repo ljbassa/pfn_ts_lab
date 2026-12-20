@@ -35,8 +35,7 @@ corpus as described below, check the selected configuration without training:
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 BLIS_NUM_THREADS=1
 CPU_CORE=0  # Choose one CPU core allowed on this host.
-CFG=configs/experiment/synthetic_chronos2_style_calendar14_mixed.yaml
-taskset -c "$CPU_CORE" python scripts/synthetic_experiments.py check-config --config "$CFG"
+taskset -c "$CPU_CORE" python scripts/synthetic_experiments.py check-config --config configs/experiment/synthetic_chronos2_style_calendar14_mixed.yaml
 ```
 
 For a new run, select an available GPU and a new output directory. This example
@@ -46,7 +45,7 @@ and use an appropriately bounded CPU affinity.
 ```bash
 GPU_INDEX=4  # Check GPU availability and choose an authorized device.
 CUDA_VISIBLE_DEVICES="$GPU_INDEX" taskset -c "$CPU_CORE" \
-  python -u scripts/synthetic_experiments.py train --config "$CFG" \
+  python -u scripts/synthetic_experiments.py train --config configs/experiment/synthetic_chronos2_style_calendar14_mixed.yaml \
   --run runs/synthetic/my_selected_prior --device cuda:0 --target-devices cuda:0 \
   --max-updates 50000
 ```

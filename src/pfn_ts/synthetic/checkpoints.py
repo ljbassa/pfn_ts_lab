@@ -9,7 +9,7 @@ from . import SUITE, FORMAT_VERSION, PROTOCOL_VERSION
 from ..engine.checkpoints import BACKBONE_IDENTITY_KEYS, cpu_state, capture_rng, needs_backbone_state
 from ..engine.repro import state_digest
 from ..model import TemporalPFN
-from ..modules.temporal import temporal_config
+from ..modules.config import module_defaults
 
 
 def read(path):
@@ -63,7 +63,7 @@ def restore_weights(model, saved, parts='both'):
                 f'Time-feature schema changed from {source_mode} to {target_mode}; '
                 'start a new run with a freshly initialized temporal frontend. '
                 'Evaluate or resume the old checkpoint using its saved time-feature mode.')
-        if temporal_config(model.cfg['module']) != temporal_config(saved['config']['module']):
+        if module_defaults(model.cfg['module']) != module_defaults(saved['config']['module']):
             raise ValueError('Feature-generator configuration differs from initialization checkpoint')
         model.feature_generator.load_state_dict(saved['feature_state'], strict=True)
     if parts in ('both', 'backbone'):

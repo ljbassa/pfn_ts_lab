@@ -2,6 +2,8 @@
 includes:
   - synthetic_full40_channel_96.yaml
 module:
+  # Match the original C40 ablations' nine time columns.
+  time_feature_mode: relative
   frontend: attention
   channel_attention: true
 run:

@@ -77,3 +77,17 @@ def test_concat_splits_any_even_width_and_rejects_odd_width():
 def test_unknown_fusion_is_rejected():
     with pytest.raises(ValueError):
         frontend(embedding_fusion='invalid')
+
+
+def test_rotary_concat_with_calendar_embedding_disabled():
+    # The context encoder still needs d_model inputs with a disabled time half.
+    model = frontend(embedding_fusion='concat', temporal_time_embedding=False,
+                     temporal_rope=True, post_feature_temporal=True)
+    table, tokens, signal, _ = observe_encoder(model)
+    assert torch.equal(tokens[..., :32], signal)
+    assert torch.count_nonzero(tokens[..., 32:]) == 0
+    table.x_query[..., 14:].square().mean().backward()
+    assert not model.time_embedding.weight.requires_grad
+    assert model.time_embedding.weight.grad is None
+    for block in (model.temporal.layers[0], model.post_feature_temporal):
+        assert block.self_attn.in_proj_weight.grad.norm() > 0

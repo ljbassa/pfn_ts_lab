@@ -13,7 +13,7 @@ from ..config import (apply_overrides, backbone_defaults, merge, validate_backbo
                       validate_calendar_timezone)
 from ..data.calendar import DEFAULT_CALENDAR_START
 from ..modules.time import time_feature_dim, validate_time_feature_config
-from ..modules.temporal import temporal_config
+from ..modules.config import module_defaults, validate_history_length, validate_module
 from .lengths import resolve_length_pairs
 
 PROTOCOL = 'pfn-ts-synthetic-fresh-full160-v1'
@@ -38,7 +38,7 @@ def _config_defaults(config):
     """Fill overrideable defaults without consuming the legacy update alias."""
     config = deepcopy(config)
     if 'module' in config:
-        config['module'] = temporal_config(config['module'])
+        config['module'] = module_defaults(config['module'])
     if 'prior' in config:
         if isinstance(config['prior'], dict) and config['prior'].get('name') == 'chronos2_style':
             from .chronos2_corpus import validate_prior_selection
@@ -153,6 +153,8 @@ def validate_config(config):
         if type(d[key]) is not int or d[key] < 1:
             raise ValueError(f'data.{key} must be a positive integer')
     length_pairs = resolve_length_pairs(d)
+    validate_module(config['module'])
+    validate_history_length(config['module'], [lookback for lookback, _ in length_pairs])
     calendar_coherent = config.get('calendar_coherent') or {}
     if calendar_coherent.get('enabled'):
         from .calendar_coherent import validate_calendar_coherent_config

@@ -9,8 +9,7 @@ import math
 import torch
 from torch import nn
 
-from .temporal import ChannelInteractionBlock, FeatureTable
-from .time import TimeFeatures
+from .temporal import ChannelInteractionBlock, FeatureTable, TimeOnlyFeatureGenerator
 
 
 @dataclass
@@ -106,11 +105,10 @@ class LocalConvBlock(nn.Module):
         return x + self.mix(local)
 
 
-class HistoryConvFeatureGenerator(nn.Module):
+class HistoryConvFeatureGenerator(TimeOnlyFeatureGenerator):
     def __init__(self, cfg):
-        super().__init__()
+        super().__init__(cfg)
         D = cfg['d_model']
-        self.time = TimeFeatures(cfg['periods_hours'], cfg['time_scale_hours'])
         self.history_readout = cfg.get('history_readout', 'per_time')
         self.harmonics = HistoryHarmonics(cfg['history_top_k'], cfg['history_ridge'])
         self.value_embedding = nn.Linear(1, D)
@@ -139,10 +137,14 @@ class HistoryConvFeatureGenerator(nn.Module):
         weight = (position - left)[:, :, None, None]
         return gather(left) * (1-weight) + gather(right) * weight
 
-    def forward(self, z_context, t_context, t_query):
+    def forward(self, z_context, t_context, t_query, *,
+                time_features_context=None, time_features_query=None):
         B, L, C = z_context.shape
         times = torch.cat([t_context, t_query], dim=1)
-        psi = self.time(times, t_context[:, -1:])
+        time_table = super().forward(z_context, t_context, t_query,
+                                     time_features_context=time_features_context,
+                                     time_features_query=time_features_query)
+        psi = torch.cat([time_table.x_context, time_table.x_query], dim=1)
         fitted = self.harmonics.fit(z_context, t_context).at(times)
         memory = self.value_embedding(z_context.transpose(1, 2).unsqueeze(-1))
         D = memory.shape[-1]

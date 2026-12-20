@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..engine.repro import atomic_json, sha256_file, state_digest
 from ..modules.time import time_feature_dim, time_feature_names
+from ..modules.config import module_defaults
 from . import checkpoints
 from .lengths import resolve_length_pairs
 
@@ -25,6 +26,9 @@ def _check_initial(initial, selected):
             # New checkpoints persist this formerly implicit default.
             initial_group.setdefault('feature_mode', 'trainable')
             selected_group.setdefault('feature_mode', 'trainable')
+        else:
+            initial_group = module_defaults(initial_group)
+            selected_group = module_defaults(selected_group)
         if initial_group != selected_group:
             raise ValueError(f'Initial checkpoint has a different {key} configuration')
     if initial['config']['run']['seed'] != selected['config']['run']['seed']:

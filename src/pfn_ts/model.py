@@ -4,6 +4,8 @@ import torch
 from torch import nn
 from .data.episodes import ForecastInputs
 from .modules.temporal import TemporalFeatureGenerator,TimeOnlyFeatureGenerator
+from .modules.config import module_defaults, validate_module
+from .modules.history_conv import HistoryConvFeatureGenerator
 from .modules.normalization import context_stats
 from .modules.seasonal import fit_seasonal_baseline
 from .backbones.registry import build_backbone, runtime_backbone_config
@@ -14,8 +16,14 @@ class TemporalPFN(nn.Module):
         super().__init__()
         self.cfg=cfg
         self.variant=cfg['run']['variant']
-        self.feature_generator=(TimeOnlyFeatureGenerator(cfg['module']) if self.variant=='B0'
-                                else TemporalFeatureGenerator(cfg['module']))
+        module = module_defaults(cfg['module'])
+        validate_module(module)
+        if self.variant == 'B0':
+            self.feature_generator = TimeOnlyFeatureGenerator(module)
+        elif module['frontend'] == 'history_conv':
+            self.feature_generator = HistoryConvFeatureGenerator(module)
+        else:
+            self.feature_generator = TemporalFeatureGenerator(module)
         self.backbone=build_backbone(runtime_backbone_config(cfg, self.feature_generator))
         self.set_backbone_policy(cfg['policy']['mode'])
         self.feature_mode=cfg['policy'].get('feature_mode','trainable')

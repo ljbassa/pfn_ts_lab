@@ -2,12 +2,14 @@
 from copy import deepcopy
 import math
 
+from .temporal import temporal_config
+
 
 def module_defaults(config):
-    config = deepcopy(config)
+    config = temporal_config(deepcopy(config))
     for key, value in dict(frontend='attention', channel_attention=True,
                            conv_kernel_sizes=[3, 7, 15], history_top_k=3,
-                           history_ridge=1e-4).items():
+                           history_ridge=1e-4, history_readout='per_time').items():
         config.setdefault(key, value)
     return config
 
