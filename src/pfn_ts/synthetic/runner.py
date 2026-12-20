@@ -22,6 +22,7 @@ from .optimization import full_target_backward, profile_full_update
 from .schedules import restore_scheduler
 from .validation import evaluate_validation, SelectionController, real_validation_identity
 from .prior_stage import pending_prior_stage_validation, KIND as PRIOR_STAGE_KIND
+from ..backbones.registry import NATIVE_PFNS
 from ..data.calendar import DEFAULT_CALENDAR_START, synthetic_time_features
 from ..data.continuous_calendar import calendar_phases, pseudo_timestamps, assemble14
 from ..modules.time import time_feature_dim
@@ -186,7 +187,14 @@ def _banks(cfg, run):
                 if conditional_v2 or panel_v2_override is not None:
                     from .conditional_v2_validation import FixedConditionalV2Panel
                     FixedConditionalPanel = FixedConditionalV2Panel
-                fixed = FixedConditionalPanel.create(val_bank, fixed, path, panel_event_config)
+                if cfg.get('episode_parallel'):
+                    from .conditional_v2_validation import FixedEpisodePriorPanel
+                    raw_bank = CorpusBank(d['validation_corpus'], verify=False, strict=True,
+                        calendar_start=calendar_start, time_feature_mode=time_mode,
+                        calendar_shift=d.get('calendar_shift'))
+                    fixed = FixedEpisodePriorPanel.create(val_bank, fixed, path, panel_event_config, raw_bank)
+                else:
+                    fixed = FixedConditionalPanel.create(val_bank, fixed, path, panel_event_config)
             else:
                 from .event_validation import FixedEventPanel
                 fixed = FixedEventPanel.create(val_bank, fixed, path, panel_event_config)
@@ -458,6 +466,8 @@ def train(config, run, resume=None, max_runtime_hours=None, *,
     if cosine_min_lr is not None and not start_cosine_decay:
         raise ValueError('--cosine-min-lr requires --start-cosine-decay')
     cfg = _config(config, run)
+    if cfg.get('episode_parallel'):
+        raise ValueError('Launch this episode-parallel config with scripts/train_episode_parallel.py under torchrun')
     run = Path(run)
     if resume is not None and init_from is not None:
         raise ValueError('--resume and --init-from are mutually exclusive')
@@ -1005,8 +1015,8 @@ def _profile_pair(config, out, device=None, pair=None):
         raise ValueError('Use scripts/benchmark_target_parallel.py for paired target-parallel profiling')
     seed_all(cfg['run']['seed'], cfg['run']['deterministic'])
     dev = torch.device(cfg['run']['device'])
-    if cfg['backbone']['name'] != 'limix' or dev.type != 'cuda':
-        raise ValueError('The profile measurement requires actual LimiX on CUDA; CPU debug is separate')
+    if cfg['backbone']['name'] not in NATIVE_PFNS or dev.type != 'cuda':
+        raise ValueError('The profile measurement requires a native PFN on CUDA; CPU debug is separate')
     if not torch.cuda.is_available():
         result = dict(status='not_run', reason='CUDA unavailable', official_corpus_generated=False)
         atomic_json(out, result)

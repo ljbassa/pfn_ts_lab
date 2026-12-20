@@ -4,18 +4,22 @@
 
 새 실험의 기본 시간 표현은 정규화된 running feature 2개와 연속 달력 sin/cos 12개를 합친 14차원입니다. 기존 9/19차원 체크포인트는 저장된 설정으로 읽습니다. 자세한 내용은 [시간 feature 가이드](docs/CONTINUOUS_CALENDAR14.md)를 참고하세요.
 
+## 백본 선택
+
+새 실험에서 `--set backbone=limix16m` 또는 `--set backbone=causilo15`를 지정하면 [백본 설정](configs/backbone) 전체를 교체합니다. Causilo 1.5는 가중치를 고정하고 시간 특징 생성기만 학습합니다. [설치 및 학습 예시](docs/BACKBONES.md)를 참고하세요.
+
 ## 시작하기
 
 모델 코드와 가중치는 별도로 준비해야 합니다. Linux와 NVIDIA GPU 환경에서 예를 들면 다음과 같습니다.
 
 ```bash
-git clone --branch feature/continuous-time14 git@github.com:ljbassa/pfn_ts_lab.git
+git clone --branch main git@github.com:ljbassa/pfn_ts_lab.git
 cd pfn_ts_lab
 conda env create -f environment.yml
 conda activate pfn-ts
 bash scripts/install.sh cu126
 
-# 공식 LimiX 라이선스를 읽고 동의한 후 실행합니다.
+# LiMiX를 선택한 경우 공식 라이선스를 읽고 동의한 후 실행합니다.
 python scripts/bootstrap_limix.py --device cuda:0 --accept-limix-license
 ```
 

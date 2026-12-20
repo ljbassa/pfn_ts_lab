@@ -1,0 +1,17 @@
+includes:
+  - episode_parallel_frontend.yaml
+episode_parallel:
+  unfreeze_after: 2000
+  lr_schedules:
+    backbone:
+      start_update: 2000
+      peak_update: 3000
+      end_update: 50000
+      min_lr: 0.0000003
+      peak_lr: 0.000003
+policy:
+  pfn_lr: 0.000003
+backbone:
+  task_chunk_size: 4
+training:
+  target_chunk_size: 4

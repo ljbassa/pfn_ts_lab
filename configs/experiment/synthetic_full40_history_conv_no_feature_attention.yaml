@@ -1,0 +1,7 @@
+# Combined ablation: no attention anywhere in the frontend; PFN stays intact.
+includes:
+  - synthetic_full40_history_conv.yaml
+module:
+  channel_attention: false
+run:
+  output_dir: runs/synthetic/c40_history_conv_no_feature_attention_s0

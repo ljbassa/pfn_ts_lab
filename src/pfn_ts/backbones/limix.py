@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 import torch
 from torch import nn
+from .limix_lora import install_lora, validate_lora
 from .base import ScalarBackbone,check_contract
 from .flash_compat import install_torch_flash_api
 from ..engine.repro import sha256_file,python_source_digest
@@ -85,6 +86,13 @@ def load_native(source_root,checkpoint_path):
 class LimiXBackbone(ScalarBackbone):
     def __init__(self,cfg,*,source_override=None,checkpoint_override=None):
         super().__init__()
+        self.lora_cfg = deepcopy(cfg.get('lora'))
+        self._lora_adapters = None
+        self.freeze_original = cfg.get('freeze_original_weights', False)
+        if self.lora_cfg is not None:
+            if self.freeze_original is not True:
+                raise ValueError('LiMiX LoRA requires frozen original weights')
+            validate_lora(self.lora_cfg)
         self.fixed_input_features=cfg.get('fixed_input_features',0)
         if type(self.fixed_input_features) is not int or self.fixed_input_features<0:
             raise ValueError('fixed_input_features must be a nonnegative integer')
@@ -181,7 +189,24 @@ class LimiXBackbone(ScalarBackbone):
 
     def adaptation_modules(self,mode,last_n):
         if mode=='frozen': return []
+        if mode == 'lora':
+            if self.lora_cfg is None:
+                raise ValueError('Missing backbone.lora configuration')
+            if self._lora_adapters is None:
+                self._lora_adapters = install_lora(self.core, self.lora_cfg)
+            return self._lora_adapters
+        if self.freeze_original:
+            raise ValueError('Cannot unfreeze original LiMiX parameters')
         if mode=='full': return [self.core]
+        if mode in ('attention', 'sample_attention'):
+            # LiMiX calls attention over the sample axis sequence attention.
+            layers = self.core.transformer_encoder.layers
+            selected = [layer.sequence_attentions for layer in layers]
+            if mode == 'attention':
+                selected.extend(layer.feature_attentions for layer in layers)
+            if not selected or any(len(group) == 0 for group in selected):
+                raise ValueError('Incomplete LiMiX attention stack')
+            return selected
         head=self.core.reg_y_decoder
         if mode=='head': return [head]
         if mode=='last_blocks':
@@ -201,4 +226,6 @@ class LimiXBackbone(ScalarBackbone):
                 'feature_seed':self.feature_seed}
         if self.fixed_input_features:
             identity['fixed_input_features']=self.fixed_input_features
+        if self._lora_adapters is not None:
+            identity['lora'] = deepcopy(self.lora_cfg)
         return identity

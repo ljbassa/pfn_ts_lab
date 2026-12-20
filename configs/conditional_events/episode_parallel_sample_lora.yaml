@@ -1,0 +1,18 @@
+# The temporal frontend trains from the first update. Only sample-axis
+# adapters join it at update 2001. No feature-axis adapters are installed.
+includes:
+  - episode_parallel_attention.yaml
+episode_parallel:
+  joint_policy: lora
+backbone:
+  freeze_original_weights: true
+  lora:
+    sample_attention:
+      rank: 8
+      alpha: 16
+      targets: [Q, K, V, O]
+    independent_qkv: true
+    layers: all
+    dropout: 0.0
+    initialization: zero_B
+    seed: 0

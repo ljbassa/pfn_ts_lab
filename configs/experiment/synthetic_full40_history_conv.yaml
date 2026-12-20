@@ -1,0 +1,12 @@
+# Experiment 1: remove BOTH temporal self-attention and time-query attention.
+# Keep channel attention to isolate the temporal frontend replacement.
+includes:
+  - synthetic_full40_attention_baseline.yaml
+module:
+  frontend: history_conv
+  channel_attention: true
+  history_top_k: 3
+  history_ridge: 0.0001
+  conv_kernel_sizes: [3, 7, 15]
+run:
+  output_dir: runs/synthetic/c40_history_conv_s0

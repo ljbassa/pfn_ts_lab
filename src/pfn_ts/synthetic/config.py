@@ -8,7 +8,9 @@ import json
 import math
 import yaml
 
-from ..config import merge, validate_calendar_timezone
+from ..backbones.registry import NATIVE_PFNS
+from ..config import (apply_overrides, backbone_defaults, merge, validate_backbone_policy,
+                      validate_calendar_timezone)
 from ..data.calendar import DEFAULT_CALENDAR_START
 from ..modules.time import time_feature_dim, validate_time_feature_config
 from .lengths import resolve_length_pairs
@@ -29,24 +31,6 @@ def _read(path, stack=()):
     for rel in own.pop('includes', []):
         result = merge(result, _read(path.parent / rel, stack + (path,)))
     return merge(result, own)
-
-
-def apply_overrides(config, overrides=()):
-    result = deepcopy(config)
-    for override in overrides:
-        key, sep, value = override.partition('=')
-        if not sep:
-            raise ValueError(f'Override must be key=value: {override}')
-        node = result
-        parts = key.split('.')
-        for part in parts[:-1]:
-            if not isinstance(node.get(part), dict):
-                raise KeyError(f'Unknown override path: {key}')
-            node = node[part]
-        if parts[-1] not in node:
-            raise KeyError(f'Unknown config key: {key}')
-        node[parts[-1]] = yaml.safe_load(value)
-    return result
 
 
 def _config_defaults(config):
@@ -81,10 +65,7 @@ def _config_defaults(config):
     from .calendar_shift import validate_calendar_shift
     data['calendar_shift'] = validate_calendar_shift(data.get('calendar_shift'))
     config.setdefault('policy', {}).setdefault('feature_mode', 'trainable')
-    backbone = config.setdefault('backbone', {})
-    for key, value in dict(mlp_hidden_dims=[64, 64], mlp_dropout=0.0,
-                           output_mode='multi_output').items():
-        backbone.setdefault(key, value)
+    backbone_defaults(config.setdefault('backbone', {}))
     training = config['training']
     scheduler = training.setdefault('scheduler', {'name': 'none'})
     if not isinstance(scheduler, dict):
@@ -198,6 +179,7 @@ def validate_config(config):
     policy = config['policy']
     if policy['mode'] not in ['frozen', 'head', 'last_blocks', 'full']:
         raise ValueError('policy.mode must be frozen, head, last_blocks or full')
+    validate_backbone_policy(config)
     if policy.get('feature_mode', 'trainable') not in ['trainable', 'frozen']:
         raise ValueError('policy.feature_mode must be trainable or frozen')
     if policy.get('feature_mode', 'trainable') == 'frozen' and policy['mode'] == 'frozen':
@@ -232,8 +214,8 @@ def validate_config(config):
             if not cpu_debug and (any(device.type != 'cuda' or device.index is None for device in parsed)
                                   or len(set(parsed)) != len(parsed)):
                 raise ValueError('Target devices must be distinct explicit CUDA devices')
-            if not cpu_debug and config['backbone']['name'] != 'limix':
-                raise ValueError('Target parallelism supports frozen LimiX; debug_ridge is CPU debug only')
+            if not cpu_debug and config['backbone']['name'] not in NATIVE_PFNS:
+                raise ValueError('Target parallelism requires a frozen native PFN; debug_ridge is CPU debug only')
     profile = config.get('profile_name', 'full160')
     channel_mix = d.get('channel_mix', [])
     if not isinstance(channel_mix, list):

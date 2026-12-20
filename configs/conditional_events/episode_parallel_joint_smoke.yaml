@@ -1,0 +1,16 @@
+includes:
+  - episode_parallel_joint.yaml
+episode_parallel:
+  smoke: true
+  unfreeze_after: 1
+  lr_schedules:
+    backbone:
+      start_update: 1
+      peak_update: 1001
+training:
+  max_updates: 2
+  val_every: 2
+  save_last_every: 1
+  log_every: 1
+validation:
+  num_episodes: 2

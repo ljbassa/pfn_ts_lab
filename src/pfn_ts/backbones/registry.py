@@ -4,11 +4,32 @@ from torch import nn
 from .base import PredictionBackbone
 
 
+# Reproducible scalar PFNs can be reconstructed from their original checkpoint
+# when frozen. Keep imports lazy so each adapter's dependencies are optional.
+NATIVE_PFNS = {
+    'limix': ('.limix', 'LimiXBackbone'),
+    'causilo15': ('.causilo', 'CausiloBackbone'),
+}
+
+
+def runtime_backbone_config(cfg, feature_generator):
+    """Pass execution hints to the adapter without changing a saved config."""
+    options = dict(cfg['backbone'])
+    if (options['name'] == 'limix' and cfg['run']['variant'] != 'B0' and
+            cfg['module'].get('time_feature_mode', 'relative') in
+            ('running_calendar', 'continuous_calendar14')):
+        # Calendar metadata is fixed input, not an adaptable frontend output.
+        options['fixed_input_features'] = feature_generator.time.out_dim
+    if options['name'] == 'mlp':
+        options.setdefault('lookback', cfg['data']['lookback'])
+    return options
+
+
 def build_backbone(cfg):
     name=cfg['name']
-    if name=='limix':
-        from .limix import LimiXBackbone
-        obj=LimiXBackbone(cfg)
+    if name in NATIVE_PFNS:
+        module, adapter = NATIVE_PFNS[name]
+        obj = getattr(importlib.import_module(module, __package__), adapter)(cfg)
     elif name=='debug_ridge':
         from .debug_ridge import DebugRidgeBackbone
         obj=DebugRidgeBackbone()

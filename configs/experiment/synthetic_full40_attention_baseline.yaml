@@ -1,0 +1,10 @@
+# Matched C40 ablation control: temporal + channel + time-query attention.
+includes:
+  - synthetic_full40_channel_96.yaml
+module:
+  frontend: attention
+  channel_attention: true
+run:
+  output_dir: runs/synthetic/c40_attention_baseline_s0
+training:
+  max_updates: 40000

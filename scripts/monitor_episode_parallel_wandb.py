@@ -17,6 +17,15 @@ from urllib.parse import urlparse
 import requests
 import wandb
 
+ARM_NAMES = {
+    'a': 'A · Frozen LimiX',
+    'b': 'B · Scheduled LimiX unfreeze',
+    'attention': 'LiMiX · Feature + sample attention',
+    'sample_attention': 'LiMiX · Sample attention only',
+    'lora': 'LiMiX · LoRA feature r4 + sample r8',
+    'sample_lora': 'LiMiX · LoRA sample only r8 α16',
+}
+
 
 def replace_json(path, value):
     tmp = path.with_suffix('.tmp')
@@ -60,7 +69,28 @@ def training_metrics(row, clip, prefix):
         f'{prefix}/clip_scale': scale,
         f'{prefix}/frontend_lr': row['lr']['new_modules'],
         f'{prefix}/limix_lr': row['lr'].get('backbone', 0.),
-        f'{prefix}/limix_trainable': int(row['phase'] == 'joint'),
+        f'{prefix}/limix_trainable': int(row['phase'] == 'joint' and row.get('joint_policy') != 'lora'),
+    }
+
+
+def sample_mix_metrics(row):
+    """Reduce local lineage to fixed, numeric charts. Never publish individual records."""
+    batches = row['microbatches']
+    tasks = [pair[0][0]['task'] for pair in batches]
+    episodes = [ep for pair in batches for rank in pair for ep in rank]
+    active = [ep for ep in episodes if ep['kind'] == 'active']
+    families = ('transient_shock', 'permanent_shift', 'amplitude_suppression',
+                'observed_hold', 'global_observed_hold')
+    return {
+        **{f'sampling/{suite}_microbatches': sum(task['suite'] == suite for task in tasks)
+           for suite in ('time', 'gift', 'fev')},
+        **{f'sampling/{kind}_episodes': row['quota'][kind] for kind in ('raw', 'natural', 'active')},
+        **{f'sampling/active_{name}': sum(ep['family'] == name for ep in active) for name in families},
+        'sampling/natural_visible_events': sum(ep['visible_active'] for ep in episodes if ep['kind'] == 'natural'),
+        'sampling/context96_fraction': sum(t['L'] == 96 for t in tasks) / len(tasks),
+        'sampling/max_horizon': max(t['H'] for t in tasks),
+        'sampling/max_channels': max(t['C'] for t in tasks),
+        'sampling/long_bank_episodes': sum(ep['bank_length'] == 2048 for ep in episodes),
     }
 
 
@@ -132,7 +162,8 @@ class Publisher:
     def __init__(self, args, storage, mode, entity=None, key=None):
         self.directory = args.root / args.arm
         self.log_path = args.root / f'{args.arm}.log'
-        self.lineage = JsonlTail(self.directory / 'episode_lineage.jsonl', lineage=True)
+        self.track_mix = args.arm == 'sample_lora'
+        self.lineage = JsonlTail(self.directory / 'episode_lineage.jsonl', lineage=not self.track_mix)
         self.logs = JsonlTail(self.log_path)
         self.cfg = json.loads((self.directory / 'config.json').read_text())
         tr = self.cfg['training']
@@ -141,10 +172,31 @@ class Publisher:
         self.window = deque(maxlen=50)
         options = self.cfg['episode_parallel']
         self.started = (self.directory / 'config.json').stat().st_mtime
+        launch = json.loads((args.root / 'launch.json').read_text())[args.arm]
+        self.start_update = launch.get('fork_update', 0)
+        self.lora = self.cfg['backbone'].get('lora')
         self.last_sample = None
         self.lineage_update = self.live_update = 0
         self.training_status = 'training'
-        name = 'A · Frozen LimiX' if args.arm == 'a' else 'B · Scheduled LimiX unfreeze'
+        name = ARM_NAMES[args.arm]
+        self.target_cap = 8 if options.get('benchmark_input') else None
+        additional_config = {}
+        if self.target_cap:
+            additional_config.update(joint_policy=options['joint_policy'],
+                                     target_cap=self.target_cap, synthetic_only=True,
+                                     task_suites=['TIME', 'GIFT', 'fev'])
+        if self.track_mix:
+            if 'feature_attention' in self.lora:
+                raise ValueError('sample_lora requires sample-only attention adapters')
+            additional_config.update(attention_scope='sample_only', temporal_frontend_trainable=True,
+                                     prior_per_rank=['raw', 'raw', 'natural', 'active'],
+                                     context96_fraction=.9, short_contexts=[8, 16, 32, 64],
+                                     task_counts=dict(time=98, gift=97, fev=100))
+        if self.lora:
+            additional_config.update(lora=self.lora, original_weights_frozen=True,
+                                     fork_update=self.start_update, ranks=2,
+                                     lora_parameters=launch.get('lora_parameters'),
+                                     lr_schedules=options['lr_schedules'])
         run_id = f'{args.root.name.replace("episode_parallel_", "epdp-")}-{args.arm}'
         self.run = wandb.init(
             entity=entity, project=args.project, group=args.root.name, name=name,
@@ -155,10 +207,11 @@ class Publisher:
                                     disable_git=True, disable_code=True, disable_job_creation=True,
                                     x_disable_meta=True, x_disable_stats=True, x_disable_machine_info=True,
                                     init_timeout=30, quiet=True),
-            config=dict(arm=args.arm.upper(), gpu_count=2, effective_episode_batch=self.episodes,
+            config=dict(arm=args.arm.upper(), gpu_count=len(launch.get('gpus', [0, 1])), effective_episode_batch=self.episodes,
                         target_chunk_size=tr['target_chunk_size'], max_updates=tr['max_updates'],
                         val_every=tr['val_every'], gradient_clip=self.clip,
-                        limix_unfreeze_after=options['unfreeze_after'], precision=tr['precision']))
+                        limix_unfreeze_after=options['unfreeze_after'], precision=tr['precision'],
+                        **additional_config))
         if mode == 'online' and (self.run.entity, self.run.project) != (entity, args.project):
             self.run.finish(exit_code=1)
             raise ValueError('W&B returned a destination other than the requested workspace and project')
@@ -167,7 +220,7 @@ class Publisher:
         self.validation_cursor = int(self.run.summary.get('monitor/validation_update', 0) or 0)
         self.run.define_metric('progress/update')
         self.run.define_metric('runtime/elapsed_hours')
-        for prefix in ('train', 'live', 'validation', 'validation_strata', 'monitor'):
+        for prefix in ('train', 'live', 'validation', 'validation_strata', 'monitor', 'sampling'):
             self.run.define_metric(prefix + '/*', step_metric='progress/update', step_sync=False)
         for prefix in ('gpu', 'throughput', 'health'):
             self.run.define_metric(prefix + '/*', step_metric='runtime/elapsed_hours', step_sync=False)
@@ -186,11 +239,18 @@ class Publisher:
             if update <= self.lineage_cursor:
                 continue
             metrics = training_metrics(row, self.clip, 'train')
+            if self.track_mix:
+                metrics.update(sample_mix_metrics(row))
+            if self.lora:
+                metrics['train/lora_trainable'] = int(row['phase'] == 'joint')
+                metrics['train/lora_lr'] = metrics['train/limix_lr']
+            cap = self.target_cap or (8 if 'natural' in row.get('quota', {}) else None)
+            targets = [min(c, cap) if cap else c for _, _, c in row['shapes']]
             metrics.update({
                 'train/mse_median_50': self.latest_median,
                 'train/mse_p90_50': values[math.ceil(.9 * len(values)) - 1],
                 'train/clipped_update_fraction_50': sum(item[1] for item in self.window) / len(values),
-                'train/target_tasks_per_update': self.episodes * sum(s[2] for s in row['shapes']) // len(row['shapes']),
+                'train/target_tasks_per_update': self.episodes * sum(targets) // len(targets),
                 'monitor/dense_update': update,
             })
             self.run.log({'progress/update': update, **metrics})
@@ -216,7 +276,7 @@ class Publisher:
             seconds = latest_time - self.started
             if seconds > 0:
                 metrics = {'runtime/elapsed_hours': seconds / 3600,
-                           'throughput/effective_updates_per_hour': latest * 3600 / seconds}
+                           'throughput/effective_updates_per_hour': max(0, latest - self.start_update) * 3600 / seconds}
                 if self.last_sample:
                     old_update, old_time = self.last_sample
                     if latest > old_update and latest_time > old_time:
@@ -264,7 +324,9 @@ class Publisher:
 
 
 def monitor(args, storage):
-    devices = json.loads((args.root / 'launch.json').read_text())[args.arm]['env']['CUDA_VISIBLE_DEVICES']
+    launch = json.loads((args.root / 'launch.json').read_text())[args.arm]
+    devices = (','.join(map(str, launch['gpus'])) if 'gpus' in launch
+               else launch['env']['CUDA_VISIBLE_DEVICES'])
     host = urlparse(args.base_url).hostname
     mode, next_attempt, online_error = 'offline', 0., None
     publisher = Publisher(args, storage, mode)
@@ -307,7 +369,7 @@ def monitor(args, storage):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
-    parser.add_argument('--arm', choices=('a', 'b'), required=True)
+    parser.add_argument('--arm', choices=tuple(ARM_NAMES), required=True)
     parser.add_argument('--entity', required=True, help='Exact W&B workspace to receive this run')
     parser.add_argument('--project', default=os.environ.get('WANDB_PROJECT', 'pfn-ts-lab'))
     parser.add_argument('--base-url', default=os.environ.get('WANDB_BASE_URL') or 'https://api.wandb.ai')

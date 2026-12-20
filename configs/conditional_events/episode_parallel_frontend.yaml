@@ -1,0 +1,27 @@
+includes:
+  - conditional_v2_global_hold_shape_mse.yaml
+run:
+  target_devices: [cuda:0]
+episode_parallel:
+  data_seed: 2
+  unfreeze_after: null
+  lr_schedules:
+    new_modules:
+      start_update: 0
+      peak_update: 1000
+      end_update: 50000
+      min_lr: 0.000005
+      peak_lr: 0.00005
+backbone:
+  task_chunk_size: 8
+training:
+  max_updates: 50000
+  lr: 0.00005
+  batch_size: 4
+  grad_accum_steps: 4
+  target_chunk_size: 8
+  val_every: 1000
+  save_last_every: 250
+  log_every: 20
+validation:
+  num_episodes: 8

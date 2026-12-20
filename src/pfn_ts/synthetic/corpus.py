@@ -610,6 +610,10 @@ class ExhaustiveSampler:
             self.order = self.rng.permutation(self._size(phase))
 
     def batch(self, batch_size=1, global_update=0, noise=0.1, *, event_channel_indices=None):
+        refs = self.draw_refs(batch_size, global_update, event_channel_indices=event_channel_indices)
+        return self.bank.batch(refs, self.L, self.H, noise)
+
+    def draw_refs(self, batch_size, global_update, *, event_channel_indices=None):
         if batch_size < 1:
             raise ValueError('batch_size must be positive')
         phase = self._mode(global_update)
@@ -635,7 +639,7 @@ class ExhaustiveSampler:
             for ref, indices in zip(refs, event_channel_indices):
                 ref['channel_indices'] = list(indices)
         self.last_refs = refs
-        return self.bank.batch(refs, self.L, self.H, noise)
+        return refs
 
     def state_dict(self):
         state = {'bank_digest': self.bank.digest, 'L': self.L, 'H': self.H,

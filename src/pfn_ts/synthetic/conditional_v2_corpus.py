@@ -86,14 +86,17 @@ class ConditionalV2CorpusBank(CorpusBank):
             raise ValueError('Noise must be finite/nonnegative')
         system = self.system(ref)
         trajectory = int(ref['trajectory'])
-        key = (system.system_id, trajectory, float(noise))
+        noise_seed = ref.get('observation_noise_seed')
+        key = (system.system_id, trajectory, float(noise), noise_seed)
         if key not in self._renders:
             base = np.asarray(self.trajectory(ref['family'], trajectory), dtype=np.float64).copy()
             # Upstream GP/LMC samples (including generator white/process terms)
             # stay intact. Existing multiplicative observation perturbation is
             # represented as one additive residual, applied after suppression.
-            rng = named_rng(self.conditional['seed'],
-                dict(system_id=system.system_id, trajectory=trajectory), 'v2_observation_noise')
+            noise_identity = dict(system_id=system.system_id, trajectory=trajectory)
+            if noise_seed is not None:
+                noise_identity['noise_seed'] = noise_seed
+            rng = named_rng(self.conditional['seed'], noise_identity, 'v2_observation_noise')
             obs_noise = base*rng.normal(0., noise, base.shape) if noise else np.zeros_like(base)
             rendered = advance_system(base, system, obs_noise,
                 normal_carrier=self.conditional['normal_carrier'],
@@ -106,7 +109,7 @@ class ConditionalV2CorpusBank(CorpusBank):
         self._renders.move_to_end(key)
         return self._renders[key], system
 
-    def _select_episode(self, ref, L, H, noise):
+    def _select_episode(self, ref, L, H, noise, *, excluded_bases=(), excluded_systems=()):
         cfg = self.conditional
         low, high = cfg['burnin_steps'], self.length-L-H
         if high<low:
@@ -149,6 +152,9 @@ class ConditionalV2CorpusBank(CorpusBank):
                     trajectory=(sid*cfg['trajectories_per_system']+member)%n)
                 start = int(rng.integers(low, high+1))
             candidate['start'] = start
+            if ((ref['family'], candidate['trajectory']) in excluded_bases
+                    or (ref['family'], candidate.get('system_index')) in excluded_systems):
+                continue
             rendered, system = self.rendered_trajectory(candidate, noise)
             p = _parameters(system)
             p.update(duration_values=[e['duration'] for e in rendered['state']['events']],
@@ -169,8 +175,13 @@ class ConditionalV2CorpusBank(CorpusBank):
             regime=ref['family'], lookback=L, horizon=H, channels=len(self._selected(ref)),
             budget=budget, proposed_parameters=proposals, proposed_strata=dict(counts)))
 
-    def episode(self, ref, L, H, noise=0., noise_seed=None):
-        candidate, rendered, system, stratum, selection = self._select_episode(ref,L,H,noise)
+    def episode(self, ref, L, H, noise=0., noise_seed=None, *, excluded_bases=(), excluded_systems=()):
+        if excluded_bases or excluded_systems:
+            selected_episode = self._select_episode(
+                ref, L, H, noise, excluded_bases=excluded_bases, excluded_systems=excluded_systems)
+        else:
+            selected_episode = self._select_episode(ref, L, H, noise)
+        candidate, rendered, system, stratum, selection = selected_episode
         start, b = candidate['start'], candidate['start']+L
         selected = self._selected(ref)
         evidence = audit_context(rendered, system, start,L,H)
@@ -188,7 +199,10 @@ class ConditionalV2CorpusBank(CorpusBank):
             persists_to_horizon_end=bool(rendered['gate'][b+H-1]),
             future_only_onset=future_onset and not context_onset,
             full_flat_channels=int(flat.sum()), **evidence)
-        token = hashlib.sha256(json.dumps([system.system_id, candidate['trajectory'], noise],sort_keys=True).encode()).hexdigest()
+        trajectory_key = [system.system_id, candidate['trajectory'], noise]
+        if 'observation_noise_seed' in ref:
+            trajectory_key.append(ref['observation_noise_seed'])
+        token = hashlib.sha256(json.dumps(trajectory_key, sort_keys=True).encode()).hexdigest()
         global_hold = system.family == GLOBAL_HOLD_FAMILY
         audit = dict(prior_version='conditional_v2', event_mode='conditional_v2', family=stratum,
             response_family=system.family, channels=affected,

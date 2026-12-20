@@ -78,7 +78,7 @@ class LengthMixtureSampler:
     BALANCED_FORMAT = 'pfn-ts-length-mixture-sampler-v2'
 
     def __init__(self, bank, pairs, stride=None, seed=0, independent_first_updates=None,
-                 *, channel_mix=None, shape_schedule='independent'):
+                 *, channel_mix=None, shape_schedule='independent', source_seed=None):
         self.bank, self.pairs = bank, _pairs(pairs)
         self.families = bank_families(bank)
         self.channel_mix = list(channel_mix or [])
@@ -97,7 +97,8 @@ class LengthMixtureSampler:
             kwargs['channel_mix'] = self.channel_mix
             if self.balanced:
                 kwargs['externally_scheduled'] = True
-        self.samplers = {_key(pair): factory(bank, *pair, stride, _pair_seed(seed, pair),
+        source_seed = seed if source_seed is None else source_seed
+        self.samplers = {_key(pair): factory(bank, *pair, stride, _pair_seed(source_seed, pair),
                                              independent_first_updates, **kwargs)
                          for pair in self.pairs}
         self.inventory = {
@@ -126,6 +127,17 @@ class LengthMixtureSampler:
         _positive_integer(batch_size, 'batch_size')
         if not math.isfinite(noise) or noise < 0:
             raise ValueError('Noise must be finite/nonnegative')
+        pair, channels = self.next_shape()
+        options = {'channels': channels} if self.balanced else {}
+        key = _key(pair)
+        sampler = self.samplers[key]
+        batch = sampler.batch(batch_size, global_update, noise, **options)
+        self.last_refs = [dict(ref, lookback=pair[0], horizon=pair[1]) for ref in sampler.last_refs]
+        self.batch_counts[key] += 1
+        self.episode_counts[key] += batch_size
+        return batch
+
+    def next_shape(self):
         if self.cursor == len(self.order):
             if self.balanced:
                 # A Latin square gives every L and C once per cycle, and every
@@ -149,15 +161,9 @@ class LengthMixtureSampler:
             self.cursor = 0
             self.cycles += 1
         pair = self.pairs[self.order[self.cursor]]
-        options = {'channels': self.channel_order[self.cursor]} if self.balanced else {}
+        channels = self.channel_order[self.cursor] if self.balanced else None
         self.cursor += 1
-        key = _key(pair)
-        sampler = self.samplers[key]
-        batch = sampler.batch(batch_size, global_update, noise, **options)
-        self.last_refs = [dict(ref, lookback=pair[0], horizon=pair[1]) for ref in sampler.last_refs]
-        self.batch_counts[key] += 1
-        self.episode_counts[key] += batch_size
-        return batch
+        return pair, channels
 
     def state_dict(self):
         state = dict(format=self.BALANCED_FORMAT if self.balanced else self.FORMAT, bank_digest=self.bank.digest,

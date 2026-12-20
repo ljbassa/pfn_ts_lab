@@ -1,0 +1,11 @@
+includes:
+  - episode_parallel_frontend.yaml
+episode_parallel:
+  smoke: true
+training:
+  max_updates: 2
+  val_every: 2
+  save_last_every: 1
+  log_every: 1
+validation:
+  num_episodes: 2

@@ -6,7 +6,7 @@ import os
 import torch
 
 from . import SUITE, FORMAT_VERSION, PROTOCOL_VERSION
-from ..engine.checkpoints import cpu_state, capture_rng, needs_backbone_state
+from ..engine.checkpoints import BACKBONE_IDENTITY_KEYS, cpu_state, capture_rng, needs_backbone_state
 from ..engine.repro import state_digest
 from ..model import TemporalPFN
 
@@ -68,6 +68,14 @@ def restore_weights(model, saved, parts='both'):
     if parts in ('both', 'backbone'):
         # Check source identity before loading, then verify actual restored bytes.
         current = model.backbone.identity()
+        # Benchmark inference constructs the original frozen graph. Materialize
+        # the adapter tensors for a joint checkpoint without changing its policy.
+        lora = saved['backbone_identity'].get('lora')
+        if lora and 'lora' not in current and model.cfg['backbone'].get('lora') == lora:
+            previous = model.backbone.adaptation_mode
+            model.set_backbone_policy('lora')
+            model.set_backbone_policy(previous)
+            current = model.backbone.identity()
         for key, value in saved['backbone_identity'].items():
             if current.get(key) != value:
                 raise RuntimeError(f'Prediction-module identity changed: {key}; '
@@ -81,7 +89,7 @@ def restore_weights(model, saved, parts='both'):
 
 def verify_identity(model, saved):
     current = model.backbone.identity()
-    for key in ('adapter', 'checkpoint_sha256', 'code_revision', 'source_sha256', 'feature_seed'):
+    for key in BACKBONE_IDENTITY_KEYS:
         if current.get(key) != saved['backbone_identity'].get(key):
             raise RuntimeError(f'Pretrained PFN identity changed: {key}')
     if state_digest(model.backbone) != saved['backbone_current_digest']:
@@ -96,6 +104,8 @@ def load_model(path, device=None):
     # Construction loads the original PFN manifest when required. The selected
     # trained state is restored below; loading never requests a real-data CSV.
     model = TemporalPFN(cfg).to(cfg['run']['device'])
+    if cfg.get('episode_parallel') and saved['phase'] == 'joint':
+        model.set_backbone_policy(cfg['episode_parallel'].get('joint_policy', 'full'))
     restore_weights(model, saved)
     model._fresh_real_validation_manifest = saved.get('real_validation_manifest', {})
     model.eval()
@@ -104,16 +114,19 @@ def load_model(path, device=None):
 
 def save(path, model, cfg, *, global_update, phase, optimizer, scheduler,
          sampler_state, selection, corpus_identity, provenance, throughput,
-         runtime_seconds, stop_reason=None):
+         runtime_seconds, stop_reason=None, rng_state=None):
+    # The configured policy is the initial policy for scheduled unfreezing.
+    save_backbone = phase == 'joint' or needs_backbone_state(model, cfg)
     state = dict(
         format_version=FORMAT_VERSION, fresh_suite=SUITE, protocol_version=PROTOCOL_VERSION,
         config=deepcopy(cfg), feature_state=cpu_state(model.feature_generator),
-        backbone_state=cpu_state(model.backbone) if needs_backbone_state(model,cfg) else None,
+        backbone_state=cpu_state(model.backbone) if save_backbone else None,
         backbone_identity=model.backbone.identity(),
         backbone_current_digest=state_digest(model.backbone),
         global_update=int(global_update), step=int(global_update), phase=phase,
         optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict() if scheduler else None,
-        scaler=None, precision='fp32', rng=capture_rng(), sampler_state=sampler_state,
+        scaler=None, precision='fp32', rng=capture_rng() if rng_state is None else rng_state,
+        sampler_state=sampler_state,
         selection=deepcopy(selection), provenance=deepcopy(provenance),
         ancestry=deepcopy(provenance.get('ancestry', [])),
         throughput=deepcopy(throughput), runtime_seconds=float(runtime_seconds),

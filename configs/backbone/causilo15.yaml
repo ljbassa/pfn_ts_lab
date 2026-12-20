@@ -1,0 +1,9 @@
+# Nums AI Causilo 1.5 regression, one member, point mean. See scripts/bootstrap_causilo.py.
+backbone:
+  name: causilo15
+  checkpoint_path: assets/checkpoints/causilo15/model.safetensors
+  checkpoint_sha256: 0f4e40f1ca671dd5d85cbb159e7e638606274f02bc73cdf861265a10fedbf3be
+  config_path: assets/checkpoints/causilo15/config.json
+  config_sha256: 489670f1c479fa4aa49e77cf1080ae9f8899cad1ecf9dac3215dca77f243da97
+  task_chunk_size: 2
+  checkpoint_tasks: false

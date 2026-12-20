@@ -1,0 +1,9 @@
+includes:
+  - episode_parallel_joint.yaml
+data:
+  # The inherited length_pairs and channel_mix define only the fixed validation panel.
+  shape_schedule: independent
+episode_parallel:
+  joint_policy: attention
+  benchmark_input: runs/synthetic/episode_parallel_20261209_221727/b/task_input
+  smoke: false

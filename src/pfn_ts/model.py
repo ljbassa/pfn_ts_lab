@@ -6,7 +6,7 @@ from .data.episodes import ForecastInputs
 from .modules.temporal import TemporalFeatureGenerator,TimeOnlyFeatureGenerator
 from .modules.normalization import context_stats
 from .modules.seasonal import fit_seasonal_baseline
-from .backbones.registry import build_backbone
+from .backbones.registry import build_backbone, runtime_backbone_config
 
 
 class TemporalPFN(nn.Module):
@@ -16,16 +16,8 @@ class TemporalPFN(nn.Module):
         self.variant=cfg['run']['variant']
         self.feature_generator=(TimeOnlyFeatureGenerator(cfg['module']) if self.variant=='B0'
                                 else TemporalFeatureGenerator(cfg['module']))
-        backbone_cfg=dict(cfg['backbone'])
-        if (backbone_cfg['name']=='limix' and self.variant!='B0' and
-                cfg['module'].get('time_feature_mode','relative') in
-                    ('running_calendar','continuous_calendar14')):
-            # Calendar metadata is fixed input, not an adaptable frontend output.
-            # Keep this execution setting out of the saved user configuration.
-            backbone_cfg['fixed_input_features']=self.feature_generator.time.out_dim
-        if backbone_cfg['name']=='mlp': backbone_cfg.setdefault('lookback',cfg['data']['lookback'])
-        self.backbone=build_backbone(backbone_cfg)
-        self.backbone.configure_policy(cfg['policy']['mode'],cfg['policy']['last_n_blocks'])
+        self.backbone=build_backbone(runtime_backbone_config(cfg, self.feature_generator))
+        self.set_backbone_policy(cfg['policy']['mode'])
         self.feature_mode=cfg['policy'].get('feature_mode','trainable')
         if self.feature_mode not in {'trainable','frozen'}:
             raise ValueError('policy.feature_mode must be trainable or frozen')
@@ -54,9 +46,13 @@ class TemporalPFN(nn.Module):
 
     def train(self,mode=True):
         super().train(mode)
-        if self.cfg['policy']['mode']=='frozen': self.backbone.eval()
+        if self.backbone.adaptation_mode=='frozen': self.backbone.eval()
         if self.variant in ['B0','B1'] or self.feature_mode=='frozen': self.feature_generator.eval()
         return self
+
+    def set_backbone_policy(self, mode):
+        self.backbone.configure_policy(mode, self.cfg['policy']['last_n_blocks'])
+        self.backbone.train(self.training)
 
     def make_features(self,inputs):
         stats=context_stats(inputs.z_context,self.cfg['module']['context_std_eps'])

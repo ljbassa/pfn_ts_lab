@@ -1,0 +1,4 @@
+includes:
+  - episode_parallel_attention.yaml
+episode_parallel:
+  joint_policy: sample_attention

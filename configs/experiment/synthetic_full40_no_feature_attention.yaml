@@ -1,0 +1,9 @@
+# Experiment 2: remove the frontend channel-attention block (including its FFN).
+# The temporal encoder, time-query attention, and PFN are unchanged.
+includes:
+  - synthetic_full40_attention_baseline.yaml
+module:
+  frontend: attention
+  channel_attention: false
+run:
+  output_dir: runs/synthetic/c40_no_feature_attention_s0

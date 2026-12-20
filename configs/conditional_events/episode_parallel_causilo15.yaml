@@ -1,0 +1,18 @@
+# Train only the temporal frontend on the 295-task synthetic mixture.
+includes:
+  - episode_parallel_frontend.yaml
+  - ../backbone/causilo15.yaml
+data:
+  shape_schedule: independent
+episode_parallel:
+  benchmark_input: assets/synthetic/benchmark_input
+  data_seed: 20261216
+  smoke: false
+  unfreeze_after: null
+policy:
+  mode: frozen
+  feature_mode: trainable
+training:
+  target_chunk_size: 2
+  log_every: 5
+  save_last_every: 25

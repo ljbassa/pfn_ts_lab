@@ -146,7 +146,7 @@ def _multi_output_backward(model, batch, features, normalized_context, stats, *,
 
 
 def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
-                         loss_divisor: float = 1.0) -> tuple[float, dict]:
+                         loss_divisor: float = 1.0, target_ids=None) -> tuple[float, dict]:
     """Backward the configured equal-weight loss over all normalized targets.
 
     Default is MSE; transformed losses apply to final reconstructed predictions
@@ -185,6 +185,20 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
     target_truth = _target_truth(batch, stats)
     baseline_tasks = (baseline_query.transpose(1, 2).reshape(b * c, h)
                       if baseline_query is not None else None)
+    input_channels = c
+    if target_ids is not None:
+        # Gather labels and normalized truth only after building features with all C.
+        ids = target_ids.to(labels.device)
+        if ids.ndim != 2 or ids.size(0) != b or not 1 <= ids.size(1) <= c:
+            raise ValueError('Expected nonempty target indices per episode')
+        labels = labels.gather(2, ids[:, None, :].expand(-1, labels.size(1), -1))
+        flat = (ids + torch.arange(b,device=ids.device)[:, None]*c).flatten()
+        target_truth = target_truth.index_select(0, flat)
+        if baseline_tasks is not None:
+            baseline_tasks = baseline_tasks.index_select(0, flat)
+        c = ids.size(1)
+        volume = input_channels * (h + labels.size(1))
+        target_chunk_size = min(target_chunk_size, 1 if volume > 18000 else 2 if volume > 9000 else 4)
     denominator = b * h * c
     squared_error_sum = batch.target.new_zeros(())
     task_count = b * c
@@ -217,13 +231,13 @@ def full_target_backward(model, batch: EpisodeBatch, *, target_chunk_size: int,
     return float(squared_error_sum / denominator), {
         'objective': _objective_label(loss_name),
         'loss_divisor': float(loss_divisor),
-        'batch_size': b, 'horizon': h, 'channels': c,
+        'batch_size': b, 'horizon': h, 'channels': input_channels,
         'feature_count': int(originals[0].shape[-1]),
         'target_chunk_size': int(target_chunk_size), 'target_chunks': chunks,
         'target_chunking_applied': True, 'output_mode': 'multi_output',
         'scalar_task_core': True,
         'target_tasks': task_count, 'target_elements': denominator,
-        'targets_per_episode': c, 'target_coverage': f'{c}/{c}',
+        'targets_per_episode': c, 'target_coverage': f'{c}/{input_channels}',
         'input_grad_norm': {
             'context': _gradient_norm(input_gradients[0]),
             'query': _gradient_norm(input_gradients[1]),

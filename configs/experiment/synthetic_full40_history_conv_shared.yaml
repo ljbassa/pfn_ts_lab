@@ -1,0 +1,6 @@
+includes:
+  - synthetic_full40_history_conv.yaml
+module:
+  history_readout: shared_last_mean
+run:
+  output_dir: runs/synthetic/c40_history_conv_shared_s0

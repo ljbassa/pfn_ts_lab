@@ -24,8 +24,34 @@ def validate_calendar_timezone(timezone) -> None:
 def merge(base: dict, update: dict) -> dict:
     out = deepcopy(base)
     for k, v in update.items():
-        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else deepcopy(v)
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            # Replacing a backbone preset must not inherit the old adapter's
+            # checkpoint, LoRA targets, or plugin options.
+            if k == 'backbone' and 'name' in v and v['name'] != out[k].get('name'):
+                out[k] = {key: out[k][key] for key in ('task_chunk_size', 'checkpoint_tasks')
+                          if key in out[k]}
+            out[k] = merge(out[k], v)
+        else:
+            out[k] = deepcopy(v)
     return out
+
+
+def backbone_defaults(backbone: dict) -> None:
+    for key, value in {'output_mode': 'multi_output', 'mlp_hidden_dims': [64, 64],
+                       'mlp_dropout': 0.0}.items():
+        backbone.setdefault(key, value)
+
+
+def validate_backbone_policy(cfg: dict) -> None:
+    backbone = cfg['backbone']
+    if backbone['name'] != 'causilo15':
+        return
+    if cfg['policy']['mode'] != 'frozen':
+        raise ValueError('causilo15 requires policy.mode=frozen')
+    for key in ('checkpoint_path', 'config_path', 'checkpoint_sha256', 'config_sha256'):
+        if not isinstance(backbone.get(key), str) or not backbone[key].strip():
+            raise ValueError(f'causilo15 requires backbone.{key}; use --set backbone=causilo15 '
+                             'to load the complete preset')
 
 
 def with_defaults(config: dict) -> dict:
@@ -33,11 +59,40 @@ def with_defaults(config: dict) -> dict:
     cfg=deepcopy(config)
     cfg.get('data',{}).setdefault('calendar_timezone',None)
     cfg.get('policy',{}).setdefault('feature_mode','trainable')
-    backbone=cfg.get('backbone',{})
-    for key,value in {'output_mode':'multi_output','mlp_hidden_dims':[64,64],
-                      'mlp_dropout':0.0}.items():
-        backbone.setdefault(key,value)
+    backbone_defaults(cfg.get('backbone', {}))
     return cfg
+
+
+def _backbone_preset(name: str) -> dict:
+    root = Path(__file__).resolve().parents[2] / 'configs' / 'backbone'
+    path = root / f'{name}.yaml'
+    if not name or Path(name).name != name or not path.is_file():
+        raise ValueError(f'Unknown backbone preset: {name}')
+    preset = yaml.safe_load(path.read_text())['backbone']
+    backbone_defaults(preset)
+    return preset
+
+
+def apply_overrides(config: dict, overrides=()) -> dict:
+    """Apply strict overrides in order, e.g. backbone=causilo15 then backbone.task_chunk_size=1."""
+    result = deepcopy(config)
+    for item in overrides:
+        key, sep, text = item.partition('=')
+        if not sep:
+            raise ValueError(f"Override must be key=value: {item}")
+        node = result
+        parts = key.split('.')
+        for part in parts[:-1]:
+            if not isinstance(node.get(part), dict):
+                raise KeyError(f"Unknown override path: {key}")
+            node = node[part]
+        if parts[-1] not in node:
+            raise KeyError(f"Unknown config key: {key}; refusing a silent typo")
+        value = yaml.safe_load(text)
+        if key == 'backbone' and isinstance(value, str):
+            value = _backbone_preset(value)
+        node[parts[-1]] = value
+    return result
 
 
 def load_config(path: str | Path, overrides: list[str] | None = None, _stack: tuple = ()) -> dict:
@@ -56,20 +111,7 @@ def load_config(path: str | Path, overrides: list[str] | None = None, _stack: tu
         # Defaults keep historical config files valid and make the new settings
         # available to strict key=value overrides without changing old YAMLs.
         cfg=with_defaults(cfg)
-    for item in overrides or []:
-        key, sep, text = item.partition('=')
-        if not sep:
-            raise ValueError(f"Override must be key=value: {item}")
-        node = cfg
-        parts = key.split('.')
-        for part in parts[:-1]:
-            if part not in node or not isinstance(node[part], dict):
-                raise KeyError(f"Unknown override path: {key}")
-            node = node[part]
-        if parts[-1] not in node:
-            raise KeyError(f"Unknown config key: {key}; refusing a silent typo")
-        node[parts[-1]] = yaml.safe_load(text)
-    if not _stack:
+        cfg = apply_overrides(cfg, overrides or ())
         validate(cfg)
     return cfg
 
@@ -88,6 +130,7 @@ def validate(c: dict) -> None:
         raise ValueError('No train episode fits in the train split')
     if c['policy']['mode'] not in ['frozen', 'head', 'last_blocks', 'full']:
         raise ValueError('Unknown adaptation policy')
+    validate_backbone_policy(c)
     if c['policy'].get('feature_mode','trainable') not in ['trainable','frozen']:
         raise ValueError('policy.feature_mode must be trainable or frozen')
     if c['backbone'].get('output_mode','multi_output') not in ['multi_output','scalar']:

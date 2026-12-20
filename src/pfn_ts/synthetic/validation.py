@@ -11,8 +11,8 @@ from ..engine.checkpoints import capture_rng, restore_rng
 
 
 @contextmanager
-def validation_context(model):
-    state = capture_rng()
+def validation_context(model, cuda_device=None):
+    state = capture_rng(cuda_device)
     was_training = model.training
     model.eval()
     try:
@@ -20,7 +20,7 @@ def validation_context(model):
             yield
     finally:
         model.train(was_training)
-        restore_rng(state)
+        restore_rng(state, cuda_device)
 
 
 def context_normalized_mse(pred, batch, eps=1e-3):
@@ -85,18 +85,19 @@ def synthetic_metrics(model, fixed, device):
     entries = fixed.manifest['episodes']
     conditional_diagnostics = None
     narrow_diagnostics = None
+    episode_prior = fixed.manifest.get('format') == 'pfn-ts-episode-prior-validation-v1'
     if getattr(getattr(fixed, 'bank', None), 'narrow_shift', {}).get('enabled'):
         from .narrow_shift_validation import NarrowShiftDiagnostics
         narrow_diagnostics = NarrowShiftDiagnostics()
     if fixed.manifest.get('format') == 'pfn-ts-conditional-validation-v1':
         from .conditional_validation import ConditionalDiagnostics
         conditional_diagnostics = ConditionalDiagnostics()
-    if fixed.manifest.get('format') == 'pfn-ts-conditional-validation-v2':
+    if episode_prior or fixed.manifest.get('format') == 'pfn-ts-conditional-validation-v2':
         from .conditional_v2_validation import ConditionalV2Diagnostics
         conditional_diagnostics = ConditionalV2Diagnostics()
     # Variable shapes use equal length/channel group weights, so additional
     # forecast elements in a long horizon cannot dominate model selection.
-    with validation_context(model):
+    with validation_context(model, device if episode_prior else None):
         for i, raw in enumerate(fixed.batches(batch_size=1)):
             batch = raw.to(device)
             pred = model(batch.inputs)
@@ -106,7 +107,7 @@ def synthetic_metrics(model, fixed, device):
             if not math.isfinite(score):
                 raise FloatingPointError('Nonfinite synthetic validation loss')
             family = entries[i]['family']
-            if conditional_diagnostics is not None:
+            if conditional_diagnostics is not None and entries[i].get('evaluation_pool') != 'raw':
                 conditional_diagnostics.add(pred, batch, entries[i], model.cfg['module']['context_std_eps'])
             if narrow_diagnostics is not None:
                 narrow_diagnostics.add(pred, batch, entries[i], model.cfg['module']['context_std_eps'])
@@ -150,7 +151,7 @@ def synthetic_metrics(model, fixed, device):
         from .event_validation import WEIGHTS
         weights = fixed.manifest['event_weights'] if conditional_diagnostics is not None else WEIGHTS
         if set(event_scores) != set(weights):
-            raise ValueError('Fixed event panel must include all five challenge families')
+            raise ValueError('Fixed event panel does not cover all weighted strata')
         event_result = {family: float(np.mean([np.mean(values) for values in groups.values()]))
                         for family, groups in event_scores.items()}
         overall = sum(weights[name] * event_result[name] for name in weights)
@@ -201,6 +202,9 @@ def synthetic_metrics(model, fixed, device):
                                                for family, groups in event_subgroups.items()},
                       weighting='fixed event-family weights; equal length/channel groups within each family; '
                                 'equal episodes within each group; challenge mixture, not test distribution')
+        if episode_prior:
+            result['selection_strata'] = {
+                'quiet' if name == 'clean' else name: score for name, score in event_result.items()}
     if conditional_diagnostics is not None:
         result['conditional_event_diagnostics'] = conditional_diagnostics.result()
     if narrow_diagnostics is not None:

@@ -3,7 +3,7 @@ from pathlib import Path
 from copy import deepcopy
 import torch
 from ..model import TemporalPFN
-from ..engine.checkpoints import cpu_state, capture_rng, needs_backbone_state
+from ..engine.checkpoints import BACKBONE_IDENTITY_KEYS, cpu_state, capture_rng, needs_backbone_state
 from ..engine.repro import state_digest, seed_all
 from .data import verify_old_source, SPECS
 
@@ -34,7 +34,7 @@ def verify_sources(saved, data_root=None):
 
 def check_identity(backbone, expected):
     now = backbone.identity()
-    for k in ['adapter','checkpoint_sha256','code_revision','source_sha256','feature_seed']:
+    for k in BACKBONE_IDENTITY_KEYS:
         if now.get(k) != expected.get(k):
             raise RuntimeError(f'Backbone identity mismatch: {k}')
 

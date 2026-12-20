@@ -68,19 +68,38 @@ class TemporalFeatureGenerator(nn.Module):
         super().__init__()
         D=cfg['d_model']; A=cfg['n_heads']
         self.time=build_time_features(cfg)
+        self.embedding_fusion = cfg.get('embedding_fusion', 'add')
+        if self.embedding_fusion not in ('add', 'concat'):
+            raise ValueError("module.embedding_fusion must be 'add' or 'concat'")
+        if self.embedding_fusion == 'concat' and D % 2:
+            raise ValueError('concat requires an even d_model')
+        # Draw both original projections before slicing, so a paired run
+        # initializes every subsequent layer from the same RNG state.
         self.value_embedding=nn.Linear(1,D)
         self.time_embedding=nn.Linear(self.time.out_dim,D)
+        if self.embedding_fusion == 'concat':
+            for layer, rows in ((self.value_embedding, slice(0, D//2)),
+                                (self.time_embedding, slice(D//2, D))):
+                layer.weight = nn.Parameter(layer.weight.detach()[rows].clone())
+                layer.bias = nn.Parameter(layer.bias.detach()[rows].clone())
+                layer.out_features = D//2
         # One encoder block: pre-LN time self-attention + D -> 4D -> D FFN.
         # D is the embedding width; A is the number of heads (width D/A each).
-        layer=nn.TransformerEncoderLayer(D,A,dim_feedforward=4*D,
-            dropout=cfg['dropout'],activation='gelu',batch_first=True,norm_first=True)
+        def time_layer():
+            return nn.TransformerEncoderLayer(D, A, dim_feedforward=4*D,
+                dropout=cfg['dropout'], activation='gelu', batch_first=True, norm_first=True)
         # n_layers independent copies of this block, preserving [B*C,L,D].
-        self.temporal=nn.TransformerEncoder(layer,cfg['n_layers'],enable_nested_tensor=False)
+        self.temporal=nn.TransformerEncoder(time_layer(),cfg['n_layers'],enable_nested_tensor=False)
         self.cross_attention=TimeQueryAttention(self.time.out_dim,D,A)
         # Shared across C; NOT shared with a PFN encoder/decoder.
         # No bias: a time-constant bias is removed by contextual feature normalization anyway.
         self.projection=nn.Linear(D,cfg['features_per_variable'],bias=False)
         self.channel_interaction = ChannelInteractionBlock(D, A, cfg["dropout"])
+        # Initialize the extra block last to preserve the baseline's shared weights.
+        post_feature_temporal = cfg.get('post_feature_temporal', False)
+        if type(post_feature_temporal) is not bool:
+            raise ValueError('module.post_feature_temporal must be a boolean')
+        self.post_feature_temporal = time_layer() if post_feature_temporal else None
 
     def forward(self,z_context,t_context,t_query, *,
                 time_features_context=None,time_features_query=None) -> FeatureTable:
@@ -103,13 +122,21 @@ class TemporalFeatureGenerator(nn.Module):
         # bounded 14D basis goes directly into embedding/query projections.
         learned_psi=(torch.nn.functional.layer_norm(psi,(psi.shape[-1],))
                      if isinstance(self.time,RunningCalendarTimeFeatures) else psi)
-        e=self.value_embedding(z_context.unsqueeze(-1))+self.time_embedding(learned_psi[:,:L])[:,:,None,:]
+        values = self.value_embedding(z_context.unsqueeze(-1))
+        calendar = self.time_embedding(learned_psi[:, :L])[:, :, None, :]
+        if self.embedding_fusion == 'concat':
+            e = torch.cat((values, calendar.expand_as(values)), dim=-1)
+        else:
+            e = values + calendar
         D=e.shape[-1]
         # Each variable is a separate length-L sequence. Attention runs across
         # observed times, not across C. All variables share encoder parameters.
         # No causal mask is needed: all L values are already observed context.
         memory=self.temporal(e.permute(0,2,1,3).reshape(B*C,L,D)).reshape(B,C,L,D)
         memory = self.channel_interaction(memory)
+        if self.post_feature_temporal is not None:
+            # Revisit each variable's observed timeline after channel mixing.
+            memory = self.post_feature_temporal(memory.reshape(B*C, L, D)).reshape(B, C, L, D)
         h=self.cross_attention(learned_psi,memory)
         feature_blocks=self.projection(h) # [B,L+H,C,p]
         x=torch.cat([psi,feature_blocks.flatten(2)],dim=-1)

@@ -8,13 +8,14 @@ import numpy as np
 from .event_validation import FixedEventPanel
 from .conditional_v2 import strata_weights
 from ..engine.repro import atomic_json
+from .mixed import _select_channels
 
 
 class FixedConditionalV2Panel(FixedEventPanel):
     FORMAT = 'pfn-ts-conditional-validation-v2'
 
     @classmethod
-    def create(cls, bank, base, path, event_config):
+    def build_manifest(cls, bank, base, event_config):
         refs = []
         weights = strata_weights(event_config)
         for stratum in [*weights, None]:
@@ -40,6 +41,11 @@ class FixedConditionalV2Panel(FixedEventPanel):
             manifest['narrow_shift'] = deepcopy(bank.narrow_shift)
             manifest['event_panels'] = ('separate narrow witnessed-shift experiment; '
                 'oracle crop admission, clean/active strata plus unfiltered natural diagnostics')
+        return manifest
+
+    @classmethod
+    def create(cls, bank, base, path, event_config):
+        manifest = cls.build_manifest(bank, base, event_config)
         path = Path(path)
         if path.exists():
             if json.loads(path.read_text()) != json.loads(json.dumps(manifest)):
@@ -47,6 +53,41 @@ class FixedConditionalV2Panel(FixedEventPanel):
         else:
             atomic_json(path,manifest)
         return cls(bank,path)
+
+
+class FixedEpisodePriorPanel(FixedConditionalV2Panel):
+    FORMAT = 'pfn-ts-episode-prior-validation-v1'
+
+    @classmethod
+    def create(cls, bank, base, path, event_config, raw_bank):
+        path = Path(path)
+        weights = {'raw': .25, 'clean': .25, **{
+            name: .10 for name in strata_weights(event_config) if name != 'clean'}}
+        if not path.exists():
+            manifest = cls.build_manifest(bank, base, event_config)
+            raw = [dict(ref, event_family='raw', evaluation_pool='raw') for ref in base.refs]
+            manifest['episodes'].extend(raw)
+            manifest.update(event_weights=weights, total_num_episodes=len(manifest['episodes']),
+                            raw_episodes=len(raw))
+            atomic_json(path, manifest)
+        panel = cls(bank, path)
+        panel.raw_bank = raw_bank
+        expected = dict(base_manifest_sha256=base.digest, conditional_events=event_config,
+                        event_weights=weights, raw_episodes=len(base.refs),
+                        total_num_episodes=(len(weights) + 1) * len(base.refs))
+        if (any(panel.manifest.get(key) != value for key, value in expected.items())
+                or len(panel.refs) != expected['total_num_episodes'] or raw_bank.digest != bank.digest):
+            raise ValueError('Immutable episode-prior validation manifest changed')
+        return panel
+
+    def batches(self, batch_size=1):
+        if batch_size != 1:
+            raise ValueError('Episode-prior validation uses one episode per batch')
+        for entry in self.refs:
+            ref = {key: value for key, value in entry.items() if key not in ('event_metadata', 'event_stats')}
+            bank = self.raw_bank if ref.get('event_family') == 'raw' else self.bank
+            batch = bank.batch([ref], ref['lookback'], ref['horizon'], self.manifest['noise'])
+            yield _select_channels(batch, [ref['channel_indices']])
 
 
 class ConditionalV2Diagnostics:

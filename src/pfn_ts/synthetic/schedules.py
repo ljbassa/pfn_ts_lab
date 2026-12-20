@@ -1,5 +1,6 @@
 """Cosine decay indexed by completed optimizer updates, with fixed endpoints."""
 from copy import deepcopy
+from dataclasses import dataclass, asdict
 import math
 
 
@@ -82,3 +83,48 @@ def restore_scheduler(optimizer, training, global_update, *, state=None, startin
                for old, group in zip(previous_rates, optimizer.param_groups)):
             raise ValueError('Checkpoint optimizer LR does not match its cosine schedule')
     return scheduler
+
+
+@dataclass(frozen=True)
+class WarmupCosine:
+    start_update: int
+    peak_update: int
+    end_update: int
+    min_lr: float
+    peak_lr: float
+
+    def __post_init__(self):
+        if (not 0 <= self.start_update < self.peak_update < self.end_update
+                or not 0 < self.min_lr <= self.peak_lr < math.inf):
+            raise ValueError('Invalid group warmup/cosine endpoints')
+
+    def rate(self, update):
+        if update <= self.peak_update:
+            fraction = max(0, update - self.start_update) / (self.peak_update - self.start_update)
+        else:
+            progress = min(1, (update - self.peak_update) / (self.end_update - self.peak_update))
+            fraction = (1 + math.cos(math.pi * progress)) / 2
+        return self.min_lr + (self.peak_lr - self.min_lr) * fraction
+
+
+class GroupWarmupCosineScheduler:
+    """Indexed by completed updates, including when a new group is added."""
+
+    def __init__(self, optimizer, schedules, update, saved=None):
+        self.optimizer = optimizer
+        self.schedules = schedules
+        previous = [group['lr'] for group in optimizer.param_groups]
+        self.step(update)
+        if saved is not None and (saved != self.state_dict() or previous != [
+                group['lr'] for group in optimizer.param_groups]):
+            raise ValueError('Checkpoint optimizer/scheduler groups or learning rates changed')
+
+    def step(self, update):
+        self.last_update = update
+        for group in self.optimizer.param_groups:
+            group['lr'] = self.schedules[group['name']].rate(update)
+
+    def state_dict(self):
+        return dict(name='group_warmup_cosine', last_update=self.last_update,
+                    groups={name: asdict(schedule) for name, schedule in self.schedules.items()},
+                    active_groups=[group['name'] for group in self.optimizer.param_groups])

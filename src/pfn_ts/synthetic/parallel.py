@@ -17,7 +17,7 @@ import traceback
 
 import torch
 
-from ..backbones.registry import build_backbone
+from ..backbones.registry import build_backbone, NATIVE_PFNS
 from ..backbones.base import ScalarBackbone
 from .optimization import (_check_training_contract, _target_truth,
                            _gradient_reports, full_target_backward, training_loss_name,
@@ -133,8 +133,8 @@ class TargetParallelExecutor:
             raise ValueError('Target parallelism requires a scalar-task PFN')
         if not any(parameter.requires_grad for parameter in model.feature_generator.parameters()):
             raise ValueError('Target parallelism requires trainable temporal features')
-        if not model.backbone.debug_only and model.cfg['backbone']['name'] != 'limix':
-            raise ValueError('Target parallelism supports LimiX or debug_ridge only')
+        if not model.backbone.debug_only and model.cfg['backbone']['name'] not in NATIVE_PFNS:
+            raise ValueError('Target parallelism requires a native PFN or debug_ridge')
         settings = dict(threads=torch.get_num_threads(),
                         deterministic=torch.are_deterministic_algorithms_enabled(),
                         warn_only=torch.is_deterministic_algorithms_warn_only_enabled(),

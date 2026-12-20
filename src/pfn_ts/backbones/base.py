@@ -32,7 +32,7 @@ class PredictionBackbone(nn.Module, ABC):
         raise NotImplementedError(f'{type(self).__name__} does not support policy {mode}')
 
     def configure_policy(self, mode: str, last_n: int = 1) -> None:
-        if mode not in {'frozen', 'head', 'last_blocks', 'full'}:
+        if mode not in {'frozen', 'head', 'last_blocks', 'full', 'attention', 'sample_attention', 'lora'}:
             raise ValueError(f'Unknown adaptation policy: {mode}')
         selected = self.adaptation_modules(mode,last_n)
         for p in self.parameters(): p.requires_grad_(False)
@@ -49,7 +49,7 @@ class PredictionBackbone(nn.Module, ABC):
         policy=getattr(self,'adaptation_mode',None)
         if policy=='frozen':
             super().train(False)
-        elif mode and policy in {'head','last_blocks'}:
+        elif mode and policy in {'head','last_blocks','attention','sample_attention','lora'}:
             if any(module is self for module in self._adaptation_modules):
                 return self
             # Keep frozen dropout/BatchNorm deterministic, without disabling autograd.

@@ -1,0 +1,20 @@
+includes:
+  - episode_parallel_attention.yaml
+episode_parallel:
+  joint_policy: lora
+backbone:
+  freeze_original_weights: true
+  lora:
+    feature_attention:
+      rank: 4
+      alpha: 8
+      targets: [Q, K, V, O]
+    sample_attention:
+      rank: 8
+      alpha: 16
+      targets: [Q, K, V, O]
+    dropout: 0.0
+    independent_qkv: true
+    layers: all
+    initialization: zero_B
+    seed: 0
