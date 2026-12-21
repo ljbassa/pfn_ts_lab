@@ -1,6 +1,6 @@
 # PFN-TS Lab
 
-관측 시계열에서 공통 temporal feature table을 만들고, pretrained scalar PFN을 사용해 각 변수를 예측하는 연구 프로젝트입니다. Synthetic prior로 학습한 체크포인트의 기본 평가는 **GIFT-Eval, TIME, fev-bench**를 사용합니다. 기존 ETTh1/ETTh2 실험도 재현할 수 있지만, 두 데이터셋의 점수만으로 모델의 일반화 성능을 판단하지 않습니다.
+관측 시계열에서 공통 temporal feature table을 만들고, pretrained scalar PFN을 사용해 각 변수를 예측하는 연구 프로젝트입니다. Synthetic prior로 학습한 체크포인트의 기본 평가는 **GIFT-Eval, TIME, fev-bench**를 사용합니다. 
 
 새 실험의 기본 시간 표현은 정규화된 running feature 2개와 연속 달력 sin/cos 12개를 합친 14차원입니다. 기존 9/19차원 체크포인트는 저장된 설정으로 읽습니다. 자세한 내용은 [시간 feature 가이드](docs/CONTINUOUS_CALENDAR14.md)를 참고하세요.
 
@@ -70,12 +70,9 @@ $PY -m pfn_ts.benchmarks fev --checkpoint "$CHECKPOINT" --device "$DEVICE" \
 ## 점수 해석과 비교 조건
 
 - **MASE**는 예측 오차를 관측 이력의 계절 naive 오차로 나눈 척도입니다. 여러 단위의 데이터셋을 비교할 때 raw MSE보다 유용하지만, 계절 주기와 분모 정의 및 집계 방식이 같아야 직접 비교할 수 있습니다. 분모가 매우 작거나 정의되지 않는 사례도 확인하세요.
-- **MSE와 MAE**는 원래 값의 크기에 영향을 받습니다. 서로 다른 단위의 데이터셋에서 raw MSE의 크기만 비교하거나 평균해 일반적인 우열을 판단하지 마세요.
 - 기본 GIFT 경로는 다변량 시계열을 단변량 항목으로 나누고, TIME과 fev 경로는 태스크의 target 채널을 함께 전달합니다. GIFT의 단변량 점수와 다변량 joint-context 실험을 구분하세요.
 - 모델은 점 예측을 출력합니다. GIFT/TIME 공식 평가기의 분위수 입력에는 동일한 점 예측을 반복하므로, 여기서 나온 CRPS·quantile loss 등은 보정된 확률 예측 성능이 아닙니다. 기본 fev 경로는 점 예측 지표만 계산합니다.
 - 다른 모델이나 논문과 비교할 때 데이터 및 버전, 예측 시점, context 길이, target 채널, 결측치 처리, 공변량 사용, metric과 집계 범위를 맞추세요. 일부 태스크나 다른 설정의 결과를 전체 리더보드 점수와 직접 비교할 수 없습니다. 테스트 데이터를 반복해 설계를 선택했다면 이를 보고해야 합니다.
-
-LimiX 사전학습 데이터와 벤치마크 데이터의 중복 여부가 확인되지 않았다면, 벤치마크 결과를 완전한 데이터 비노출의 증거로 해석하지 마세요.
 
 ## 기존 ETT 실험과 추가 문서
 
